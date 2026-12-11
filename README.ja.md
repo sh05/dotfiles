@@ -186,7 +186,7 @@ make rollback                      # 前の世代に戻す
 | 宣言場所 | 例 | バージョン固定 | ロールバック |
 |----------|-----|----------------|--------------|
 | `home.packages`（nixpkgs から） | `kubectl` | ✅ `flake.lock` | ✅ |
-| `home.packages`（`lib/mkdarwin.nix` の derivation から） | `ccstatusline`, `goose` | ✅ URL + hash | ✅ |
+| `home.packages`（`lib/mkdarwin.nix` の derivation から） | `ccstatusline`, `goose`, `clusterctl` | ✅ URL + hash | ✅ |
 | `nix/darwin` の `homebrew.casks` | `ghostty`, `block-goose` | ❌ 常に最新 | ❌ |
 
 3つとも宣言的で、`make switch` は flake の記述に収束します。違うのは Homebrew だけが
@@ -200,10 +200,11 @@ make rollback                      # 前の世代に戻す
 ### 固定したビルド済みバイナリの更新
 
 `ccstatusline` と `goose` は nixpkgs の追従が遅すぎるため、URL と hash で固定しています。
+`clusterctl` は逆の理由で固定しています。CAPMOX v0.9 が CAPI v1.11/v1.12 にしか対応しないため、nixpkgs が 1.13 を出していても v1.12 系に留めています。
 Renovate はこれを追跡しないので、更新は手動です。
 
 ```bash
-v=1.56.0
+v=1.61.0
 nix store prefetch-file --json \
   "https://github.com/block/goose/releases/download/v$v/goose-aarch64-apple-darwin.tar.gz" \
   | jq -r .hash
@@ -254,8 +255,8 @@ plugin の登録時に稼働中の Herdr server を自動再起動すること�
 goose は意図的に2つに分けてインストールしています。
 
 - **CLI** — upstream のリリースバイナリを `lib/mkdarwin.nix` で固定し、`home.packages`
-  に追加。nixpkgs にも `goose-cli` はありますが現在 1.28.0 で、upstream の 1.56.0 に対し
-  週1リリースのペースに追従できず数ヶ月遅れています。
+  に追加。nixpkgs にも `goose-cli` はありますが現在 1.55.0 で、upstream の 1.61.0 に対し
+  週1リリースのペースに追従できず遅れています。
 - **GUI** — `nix/darwin/default.nix` の `block-goose` cask。この cask は `Goose.app` だけを
   配布するので、`goose` コマンドは PATH に入りません。
 
@@ -272,8 +273,9 @@ Goose の mutable runtime config は `~/.config/goose/config.yaml` です（公�
 このリポジトリや Nix store からはリンクしません。公開リポジトリにある `config/goose/config.yaml` は
 個人用の履歴ファイルであり、seed template として使わないでください。Goose の認証情報・secret・
 session などの runtime state も公開 checkout や read-only store にリンクしません。
-Home Manager のシェルセッションには `GOOSE_AUTO_COMPACT_THRESHOLD=0.0` を設定し、その環境を
-引き継いだ Goose の事前の自動圧縮を無効にします。環境変数は runtime config より優先されますが、
+Home Manager のシェルセッションには `GOOSE_AUTO_COMPACT_THRESHOLD=0.9` を設定し、その環境を
+引き継いだ Goose はモデルの context limit の90%（または先に達した token 上限）で自動圧縮を開始します。
+環境変数は runtime config より優先されますが、
 runtime config 自体は変更しません。共有の値は host module から上書きできます。既存プロセスには
 新しい環境が必要です。Home Manager の環境変数を引き継がない環境（独立して起動した GUI アプリや
 常駐サーバーなど）は対象外です。`goose info -v` は保存された設定を表示するため、このプロセス環境による
@@ -310,6 +312,11 @@ Home Manager cleanup による誤削除を防ぎます。checkout 以外でも�
 この Skill は Herdr の worktree と Goose session による並行作業、指示送信、復旧、cleanup を扱います。
 原則は workspace / tab を使い、pane は分割しません。手順と評価ケースは
 [`.agents/skills/parallel-worktree-goose/`](.agents/skills/parallel-worktree-goose/) にあります。
+Codex CLI 用の `parallel-worktree-codex` Skill も追加しました。Codex の native subagent、
+Codex 管理 worktree、Git worktree、必要な場合の Herdr 連携を扱います。subagent が自動的に
+独立 worktree を持つとは仮定しません。両 Skill は Home Manager で `~/.agents/skills/` にリンクし、
+Codex は repository 内の `.agents/skills/` も検出します。手順・template・eval は
+[`.agents/skills/parallel-worktree-codex/`](.agents/skills/parallel-worktree-codex/) にあります。
 plugin の lifecycle hooks は Skill とは別に維持します。provider-neutral な
 `ask-pane` helper は `config/zsh/60_agents.zsh` で管理します。provider-specific wrapper は
 `dotfiles.goose.providerHelpers` で選択されたものだけ生成します。`"claude-code"` wrapper を使うには

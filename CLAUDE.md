@@ -43,7 +43,7 @@ When adding a new host, create `hosts/<name>/default.nix` and add a `mkDarwin` e
 - `nix/home/default.nix` — home-manager: `home.packages` (CLI/LSP/languages), `programs.*` declarative tool config (zsh, git, starship, delta, gh, bat, lazygit, direnv, fzf, eza, neovim), `xdg.configFile` symlinks.
 - `nix/modules/shared.nix` — `nix` daemon settings, `nixpkgs.config.allowUnfree`, `system.stateVersion`.
 - `hosts/<name>/default.nix` — `networking.hostName`, `networking.computerName`, host-specific `homebrew.masApps`.
-- `lib/mkdarwin.nix` — assembles all of the above; also packages the tools nixpkgs doesn't carry (or carries too far behind): `gh-branch` (a shell script, from a `flake = false` input), `gh-ghq-cd` (from the upstream flake's own package), `ccstatusline` (npm tarball, hash pinned), `goose` and `herdr` (upstream release binaries, hash pinned — herdr because nixpkgs' 0.9.0 lacks the `report-agent -- <resume argv>` that `sh05.goose` needs, which arrived in 0.9.2).
+- `lib/mkdarwin.nix` — assembles all of the above; also packages the tools nixpkgs doesn't carry (or carries too far behind): `gh-branch` (a shell script, from a `flake = false` input), `gh-ghq-cd` (from the upstream flake's own package), `ccstatusline` (npm tarball, hash pinned), `goose` and `herdr` (upstream release binaries, hash pinned — herdr because nixpkgs' 0.9.0 lacks the `report-agent -- <resume argv>` that `sh05.goose` needs, which arrived in 0.9.2), and `clusterctl` (upstream release binary, hash pinned — held on v1.12 because CAPMOX v0.9 supports only CAPI v1.11/v1.12, while nixpkgs tracks 1.13).
 
 ### Package management split
 
@@ -83,7 +83,7 @@ Work down the list; the first "yes" decides it.
 
    Do **not** use `nix eval nixpkgs#<name>.version` — that reads the flake
    registry, not this repo's locked nixpkgs, and the two drift apart by months.
-   (`goose-cli` reads 1.28.0 here while upstream ships 1.56.0.)
+   (`goose-cli` reads 1.55.0 here while upstream ships 1.61.0.)
 
 4. **Does upstream ship its own flake?** → add a flake input and pass its
    package through `extraSpecialArgs` (pattern: `gh-ghq-cd`). Reject this if the
@@ -94,7 +94,7 @@ Work down the list; the first "yes" decides it.
 
 5. **Does upstream publish a prebuilt aarch64-darwin artifact?** → `pkgs.fetchurl`
    plus `stdenvNoCC.mkDerivation` in `lib/mkdarwin.nix` (patterns: `gh-branch`, `herdr`,
-   `ccstatusline`, `goose`). Pin a **versioned, immutable URL** — never a rolling
+   `ccstatusline`, `goose`, `clusterctl`). Pin a **versioned, immutable URL** — never a rolling
    tag like `stable` or `latest`, whose assets are overwritten in place, so a
    pinned hash breaks with no warning and no commit to blame. Renovate does not
    track these (the repo enables neither the `nix` manager nor
@@ -167,7 +167,7 @@ To bump to a newer Akari release: `nix flake update akari-theme` then `make swit
   layouts, pane-border title toggle
 - Auto-starts from zsh on terminal launch, except inside VS Code or an existing herdr pane (guarded by `HERDR_ENV`)
 - Goose integration: `config/herdr/plugins/sh05.goose/` is pinned from the flake source and registered with Herdr via `home.activation.herdrGoosePlugin`. Goose discovers the static plugin under `~/.agents/plugins/sh05-goose`; no runtime config is linked into the checkout. Its hooks report session state to Herdr when available. A too-old running Herdr server may reject registration; it is not restarted automatically.
-- The `parallel-worktree-goose` skill is maintained in `.agents/skills/parallel-worktree-goose/`; its references, worker templates and evals are part of the same pinned Home Manager source. It defaults to workspaces/tabs without split panes and is separate from the `sh05-goose` hook plugin.
+- The `parallel-worktree-goose` and `parallel-worktree-codex` skills are maintained under `.agents/skills/`; their references, worker templates and evals are pinned Home Manager sources. Codex skills are also discovered repo-locally. The Codex skill distinguishes native subagent threads from isolated Git worktrees, does not assume subagents get separate worktrees, and treats Herdr as optional. The Goose skill defaults to workspaces/tabs without split panes. Both are separate from the `sh05-goose` hook plugin.
 - `ask-pane` is provider-neutral and pinned from `config/zsh/60_agents.zsh`. Only provider wrappers listed in `dotfiles.goose.providerHelpers` are generated (`g-claude` or `g-openai`); the Claude wrapper requires the Claude opt-in.
 - After bumping herdr, the running server keeps the old binary until restarted (`herdr status`
   shows `server_binary_stale: yes`). If the plugin's `min_herdr_version` is newer than that old
