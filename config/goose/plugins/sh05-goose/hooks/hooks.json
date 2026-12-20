@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "${PLUGIN_ROOT}/bin/rex-goose-status.sh idle" }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "${PLUGIN_ROOT}/bin/rex-goose-status.sh working" }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "${PLUGIN_ROOT}/bin/rex-goose-status.sh done" }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "${PLUGIN_ROOT}/bin/rex-goose-status.sh clear" }] }
+    ]
+  }
+}

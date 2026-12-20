@@ -43,7 +43,7 @@ When adding a new host, create `hosts/<name>/default.nix` and add a `mkDarwin` e
 - `nix/home/default.nix` — home-manager: `home.packages` (CLI/LSP/languages), `programs.*` declarative tool config (zsh, git, starship, delta, gh, bat, lazygit, direnv, fzf, eza, neovim), `xdg.configFile` symlinks.
 - `nix/modules/shared.nix` — `nix` daemon settings, `nixpkgs.config.allowUnfree`, `system.stateVersion`.
 - `hosts/<name>/default.nix` — `networking.hostName`, `networking.computerName`, host-specific `homebrew.masApps`.
-- `lib/mkdarwin.nix` — assembles all of the above; also packages the tools nixpkgs doesn't carry (or carries too far behind): `gh-branch` (a shell script, from a `flake = false` input), `gh-ghq-cd` (from the upstream flake's own package), `ccstatusline` (npm tarball, hash pinned), `goose` and `herdr` (upstream release binaries, hash pinned — herdr because nixpkgs' 0.9.0 lacks the `report-agent -- <resume argv>` that `sh05.goose` needs, which arrived in 0.9.2), and `clusterctl` (upstream release binary, hash pinned — held on v1.12 because CAPMOX v0.9 supports only CAPI v1.11/v1.12, while nixpkgs tracks 1.13).
+- `lib/mkdarwin.nix` — assembles all of the above; also packages the tools nixpkgs doesn't carry (or carries too far behind): `gh-branch` (a shell script, from a `flake = false` input), `gh-ghq-cd` (from the upstream flake's own package), `ccstatusline` (npm tarball, hash pinned), `goose` (upstream release binary, hash pinned), and `clusterctl` (upstream release binary, hash pinned — held on v1.12 because CAPMOX v0.9 supports only CAPI v1.11/v1.12, while nixpkgs tracks 1.13).
 
 ### Package management split
 
@@ -93,7 +93,7 @@ Work down the list; the first "yes" decides it.
    every push, so an uncached Rust workspace lands squarely on the critical path.
 
 5. **Does upstream publish a prebuilt aarch64-darwin artifact?** → `pkgs.fetchurl`
-   plus `stdenvNoCC.mkDerivation` in `lib/mkdarwin.nix` (patterns: `gh-branch`, `herdr`,
+   plus `stdenvNoCC.mkDerivation` in `lib/mkdarwin.nix` (patterns: `gh-branch`,
    `ccstatusline`, `goose`, `clusterctl`). Pin a **versioned, immutable URL** — never a rolling
    tag like `stable` or `latest`, whose assets are overwritten in place, so a
    pinned hash breaks with no warning and no commit to blame. Renovate does not
@@ -105,7 +105,7 @@ Work down the list; the first "yes" decides it.
 
 ### Config ownership and symlink strategy
 
-Most `xdg.configFile` entries in `nix/home/default.nix` are out-of-store symlinks, so editing through those links edits the repository source. Do not infer that every tool config is linked. Goose and Herdr runtime configuration is user-owned and is not linked or synchronized by Nix. `make switch` recreates declared links but does not overwrite their repository sources.
+Most `xdg.configFile` entries in `nix/home/default.nix` are out-of-store symlinks, so editing through those links edits the repository source. Do not infer that every tool config is linked. Goose runtime configuration is user-owned and is not linked or synchronized by Nix; Rex stores font/theme/keyboard settings inside the app, and only `~/.config/rex/init.lua` is linked. `make switch` recreates declared links but does not overwrite their repository sources.
 
 To add a mutable source-controlled config, first verify that the target contains no secrets, session state, or other user-owned runtime data. For ordinary configs, add an entry using `mutableConfigSource`:
 
@@ -115,11 +115,11 @@ xdg.configFile."<tool>".source = mutableConfigSource "<tool>";
 
 The helper must NOT gate on `builtins.pathExists` (or otherwise read the checkout path at eval time): `darwin-rebuild switch --flake` evaluates in pure mode, where store-external absolute paths are unreadable, so such a check silently falls back for every tool and pins configs to a read-only store copy. `mkOutOfStoreSymlink` does not validate its target at build time, so evaluation also succeeds where the checkout is absent (e.g. CI) — the link is simply dangling there.
 
-`config/nvim/` is a full LazyVim setup managed by lazy.nvim — Nix only installs the `neovim` binary and LSP servers; plugins are managed inside Neovim. Ghostty and gh-dash are configured declaratively via `programs.ghostty.settings` / `programs.gh-dash.settings` so the akari module can layer its theme settings on top.
+`config/nvim/` is a full LazyVim setup managed by lazy.nvim — Nix only installs the `neovim` binary and LSP servers; plugins are managed inside Neovim. gh-dash is configured declaratively via `programs.gh-dash.settings` so the akari module can layer its theme settings on top.
 
 ### AI tools and Goose ownership
 
-`dotfiles.ai.claudeCode.enable` and `dotfiles.ai.antigravity.enable` are typed per-host Boolean opt-ins, both defaulting to `false`. The public personal host opts into both. Claude Code's CLI/status-line integration and Antigravity's CLI/GUI cask are gated by their respective options; the common Goose CLI/cask, Herdr, and Codex remain installed independently. These flags do not remove manually installed applications, editor extensions, or authentication state. A provider-specific Goose helper is generated only when selected via `dotfiles.goose.providerHelpers` (default `[]`); selecting `"claude-code"` while Claude Code is disabled is an asserted configuration error.
+`dotfiles.ai.claudeCode.enable` and `dotfiles.ai.antigravity.enable` are typed per-host Boolean opt-ins, both defaulting to `false`. The public personal host opts into both. Claude Code's CLI/status-line integration and Antigravity's CLI/GUI cask are gated by their respective options; the common Goose CLI/cask and Codex remain installed independently. These flags do not remove manually installed applications, editor extensions, or authentication state. A provider-specific Goose helper is generated only when selected via `dotfiles.goose.providerHelpers` (default `[]`); selecting `"claude-code"` while Claude Code is disabled is an asserted configuration error.
 
 Goose uses `~/.config/goose/config.yaml` as mutable runtime configuration. Never symlink Goose runtime config, credentials/secrets, sessions, or other mutable state into this public checkout or the read-only Nix store. The existing public `config/goose/config.yaml` is a personal config, not a template. Typed policy:
 
@@ -127,7 +127,7 @@ Goose uses `~/.config/goose/config.yaml` as mutable runtime configuration. Never
 - `dotfiles.goose.seedSource`: `null` by default; required for `"seed"`. It must name a reviewed, non-secret template; Nix may copy the path into the world-readable store.
 - `dotfiles.goose.providerHelpers`: list defaulting to `[]`; only listed provider wrappers are generated.
 
-A read-only preflight checks both Goose and Herdr configs and fails closed on Home Manager generation symlinks or legacy links into a checkout, including relocated checkouts. The conservative path check can reject similarly named user links too. This protects data from Home Manager generation cleanup; stop for a separately approved one-shot ownership migration, never auto-remove or rewrite links. The check runs before Homebrew and Home Manager activation and again before HM writes, but direct `darwin-rebuild switch` can update the system profile before activation starts. Static Goose plugin/skill sources are pinned to the flake revision, and provider-neutral `ask-pane` remains in `config/zsh/60_agents.zsh`. Herdr's runtime config, logs, and state remain user-owned; the tracked Herdr TOML is an optional manual template. Plugin registration does not restart a running server.
+A read-only preflight checks the Goose config and fails closed on Home Manager generation symlinks or legacy links into a checkout, including relocated checkouts. The conservative path check can reject similarly named user links too. This protects data from Home Manager generation cleanup; stop for a separately approved one-shot ownership migration, never auto-remove or rewrite links. The check runs before Homebrew and Home Manager activation and again before HM writes, but direct `darwin-rebuild switch` can update the system profile before activation starts. Static Goose plugin/skill sources are pinned to the flake revision, and provider-neutral `ask-pane` remains in `config/zsh/60_agents.zsh`.
 
 Homebrew's shared `onActivation.cleanup = "zap"` may uninstall undeclared casks and remove their data when an opt-in is turned off. Until cask/data removal is separately approved, set cleanup to `none` on the host being applied (use `lib.mkForce "none"` against the shared setting) and review the effective cask/cleanup plan before applying. The feature flags do not guarantee removal of apps installed by other means, editor extensions, or authentication.
 
@@ -135,11 +135,11 @@ Only link a single config file rather than its parent directory when a tool writ
 
 ### Theme
 
-Akari Night is applied centrally via the [`cappyzawa/akari-theme`](https://github.com/cappyzawa/akari-theme) home-manager module. The flake input `akari-theme` is composed into the home configuration in `lib/mkdarwin.nix`, and `nix/home/default.nix` enables it with `akari = { enable = true; variant = "night"; };`. The module owns the theme for `bat`, `delta`, `fzf`, `gh-dash`, `ghostty`, `lazygit`, `starship`, and `zsh-syntax-highlighting`, so per-tool blocks in `nix/home/default.nix` must **not** redefine palettes or theme colours — doing so will collide with the module's settings.
+Akari Night is applied centrally via the [`cappyzawa/akari-theme`](https://github.com/cappyzawa/akari-theme) home-manager module. The flake input `akari-theme` is composed into the home configuration in `lib/mkdarwin.nix`, and `nix/home/default.nix` enables it with `akari = { enable = true; variant = "night"; };`. The module owns the theme for `bat`, `delta`, `fzf`, `gh-dash`, `lazygit`, `starship`, and `zsh-syntax-highlighting` (its `ghostty` target is turned off with `akari.ghostty.enable = false`, since Ghostty is no longer installed), so per-tool blocks in `nix/home/default.nix` must **not** redefine palettes or theme colours — doing so will collide with the module's settings.
 
 Out of scope for the module (managed differently or not managed):
 
-- **herdr** is not supported by the module. Its Akari Night palette is hand-written in `config/herdr/config.toml` (`[theme] name = "terminal"` follows Ghostty's akari ANSI palette; `[theme.custom]` overrides UI tokens with values taken from the upstream `dist/` generated themes). This block is the reference implementation for a future herdr template PR to `cappyzawa/akari-theme`.
+- **Rex** is not supported by the module, and keeps its theme as an app setting. `nix/home` links the upstream Ghostty palette file (`${inputs.akari-theme}/dist/ghostty/akari-night`) to `~/.config/rex/themes/akari-night`; import it once via Settings → Themes → Import Theme (`client.theme.import`). After an akari bump, re-import.
 - **Neovim** uses the `cappyzawa/akari-nvim` plugin loaded by lazy.nvim in `config/nvim/lua/plugins/ui.lua`.
 - **Helix / Zellij / Alacritty** are unused in this setup.
 - **VSCode / macOS Terminal / Slack / Chrome** are intentionally not centralised — install/import their Akari themes manually from the upstream repo if desired.
@@ -151,28 +151,15 @@ To bump to a newer Akari release: `nix flake update akari-theme` then `make swit
 - `~/.gitconfig.local` — `[user] name = ... / email = ...`. Included by `programs.git.includes`; activation works without it but commits will be unattributed.
 - `~/.zshrc.local` — sourced at the end of zsh init for machine-specific overrides.
 
-## Herdr (terminal multiplexer, replaced tmux)
+## Rex (terminal + multiplexer, replaced Ghostty + Herdr)
 
-- Installed as `herdr-pkg` from `lib/mkdarwin.nix` (prebuilt release, pinned); runtime config is user-owned at `~/.config/herdr/config.toml` and `config/herdr/config.toml` is an optional manual template.
-- Prefix: `Ctrl-k` (not the default `Ctrl-b`)
-- Vim-style pane nav: prefix + `h/j/k/l` (herdr default); splits: prefix + `|` (side-by-side), prefix + `-` (stacked)
-- Tab cycle: prefix + `n`/`p` (herdr default) or prefix + `Ctrl-]`/`Ctrl-[` (tmux-era)
-- Copy mode: prefix + `v` (tmux-era) or prefix + `[` (herdr default). Inside it herdr is
-  vim-style out of the box — `v`/Space select, `y`/Enter yank (to system clipboard),
-  `h/j/k/l` + `w/b/e` movement. Copy-mode internals are not configurable; paste is Cmd+V
-  (there is no tmux-style `prefix p` paste buffer — that key cycles tabs).
-- Resize: prefix + `r` enters resize mode (replaces tmux's repeatable prefix + `H/J/K/L`);
-  zoom: prefix + `z`; swap panes: prefix + `Shift-h/j/k/l` (all herdr defaults)
-- Not carried over from tmux (no herdr equivalent): synchronize-panes, even-horizontal/vertical
-  layouts, pane-border title toggle
-- Auto-starts from zsh on terminal launch, except inside VS Code or an existing herdr pane (guarded by `HERDR_ENV`)
-- Goose integration: `config/herdr/plugins/sh05.goose/` is pinned from the flake source and registered with Herdr via `home.activation.herdrGoosePlugin`. Goose discovers the static plugin under `~/.agents/plugins/sh05-goose`; no runtime config is linked into the checkout. Its hooks report session state to Herdr when available. A too-old running Herdr server may reject registration; it is not restarted automatically.
-- The `parallel-worktree-goose` and `parallel-worktree-codex` skills are maintained under `.agents/skills/`; their references, worker templates and evals are pinned Home Manager sources. Codex skills are also discovered repo-locally. The Codex skill distinguishes native subagent threads from isolated Git worktrees, does not assume subagents get separate worktrees, and treats Herdr as optional. The Goose skill defaults to workspaces/tabs without split panes. Both are separate from the `sh05-goose` hook plugin.
-- `ask-pane` is provider-neutral and pinned from `config/zsh/60_agents.zsh`. Only provider wrappers listed in `dotfiles.goose.providerHelpers` are generated (`g-claude` or `g-openai`); the Claude wrapper requires the Claude opt-in.
-- After bumping herdr, the running server keeps the old binary until restarted (`herdr status`
-  shows `server_binary_stale: yes`). If the plugin's `min_herdr_version` is newer than that old
-  server, plugin registration can fail; review a separate restart before re-running activation.
-- Sessions persist via herdr's background server (replaces tmux-resurrect/continuum); detach with prefix + `q`
+- Rex.app (superlogical.com/rex) has **no Homebrew cask**: it is installed by hand and self-updates (Sparkle). Do not add a cask or pin it in Nix. The `rex` CLI is the one bundled with the app's server: Rex sets `REX_BIN_DIR` in every terminal and zsh init re-prepends it to `PATH` (nix-darwin's `/etc/zshenv` rebuilds `PATH`). Never put `REX_BIN_DIR` in `home.sessionPath` — outside Rex it is empty. Rex's official Nix flake (`programs.rex`) was deliberately not used, so CLI and server versions cannot drift.
+- Config: `config/rex/init.lua` → `~/.config/rex/init.lua` (single-file out-of-store link). Lua; `rex config check` validates, `rex config reload` applies (no file watching), `rex keymap` lists bindings with their `init.lua:N` source. Load-time code cannot call session APIs — put them in `rex.action{ run = … }` or bound functions. Font, theme, Option-as-Alt, notifications are **app settings**, not init.lua (see README "Rex" for the one-time checklist). State lives in `~/Library/Application Support/rex`.
+- Prefix: `Ctrl-k` emulated with key sequences (`rex.bind("ctrl+k>KEY", …)`); `Ctrl-k Ctrl-k` sends a literal `Ctrl-k`. Splits `|` (`shift+\` on a US layout) / `-`; focus `h/j/k/l`; move `Shift-h/j/k/l`; zoom `z`; close `x`; tabs `c`/`n`/`p`/`Ctrl-]`/`1`-`9`; session switch `s`; copy mode `v` or `[` (vi keys built in: v/V/Ctrl-v, y, /, n); resize mode `r` then `h/j/k/l`, Escape leaves; `i` status-glance pane; `a` new tab running `goose session` in the current directory. Rex's own Cmd shortcuts (Cmd+D split, Cmd+T tab, Alt+Cmd+arrows) remain. `ctrl+[` is Escape and cancels a sequence, so it is not bound.
+- Sessions survive app restarts (the server keeps them) and server restarts (restored layout; programs resume per resume rules — Claude Code via the hook from `rex skill setup`/"Install Rex for Agents"; Goose has no rule and comes back as a shell in its directory).
+- Goose status: `config/goose/plugins/sh05-goose` (linked to `~/.agents/plugins/sh05-goose`, pinned to the flake revision) has hooks that write OSC 7501 (`state=working|done|idle|clear:app=goose`) to `/dev/tty` when `REX_BLOCK` is set; Rex shows it on the tab. No-op elsewhere; never fails goose.
+- `ask-pane <block> <prompt>` (`config/zsh/60_agents.zsh`, defined only inside Rex): `rex send --submit`, waits while the target reports `working` via `rex block call program_status`, then `rex capture`.
+- The `parallel-worktree-goose` / `parallel-worktree-codex` skills still describe Herdr commands (`HERDR_ENV` guard); they are not yet ported to Rex.
 
 ## CI
 

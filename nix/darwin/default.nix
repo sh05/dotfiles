@@ -347,8 +347,10 @@ in
       "mas" # Mac App Store CLI
     ];
     casks = antigravityCask ++ [
-      # Terminal emulators
-      "ghostty"
+      # Terminal: Rex.app (superlogical.com/rex) is NOT a cask — install it
+      # from the website; it updates itself (Sparkle). Its config is
+      # config/rex/init.lua; its bundled `rex` CLI is put on PATH via
+      # REX_BIN_DIR (see programs.zsh in nix/home).
 
       # System utilities
       "karabiner-elements"

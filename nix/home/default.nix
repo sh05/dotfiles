@@ -2,13 +2,13 @@
   pkgs,
   lib,
   config,
+  inputs,
   username,
   dotfilesRoot,
   gh-branch-pkg,
   gh-ghq-cd-pkg,
   ccstatusline-pkg,
   goose-pkg,
-  herdr-pkg,
   clusterctl-pkg,
   dotfilesPolicy,
   darwinConfig,
@@ -62,8 +62,8 @@ let
   # Status helper scripts (migrated from the pre-Nix ~/.mySetting).
   # get_context / get_cwd_from_grandparent are referenced by name from
   # config/ccstatusline/settings.json; status-glance is bound to prefix+i
-  # in config/herdr/config.toml (herdr v1 has no status bar widgets, so the
-  # old tmux status-line scripts live on as an on-demand overlay pane).
+  # in config/rex/init.lua (the old tmux status-line scripts live on as an
+  # on-demand pane).
   statusScripts = rec {
     get-context = pkgs.writeShellScriptBin "get_context" ''
       echo "󱃾 $(${pkgs.yq-go}/bin/yq .current-context ~/.kube/config)"
@@ -90,7 +90,7 @@ let
     get-vpn-status = pkgs.writeShellScriptBin "get_vpn_status" ''
       # VPN_CMD_PATH / OFFICE_SSID are machine-local; export them from
       # ~/.zshrc.local. Pick up just those two lines when running outside a
-      # login shell (e.g. a herdr pane).
+      # login shell (e.g. a pane started with a command).
       if [ -z "''${VPN_CMD_PATH:-}" ] && [ -f "$HOME/.zshrc.local" ]; then
         eval "$(grep -E '^export (VPN_CMD_PATH|OFFICE_SSID)=' "$HOME/.zshrc.local")" || true
       fi
@@ -232,10 +232,6 @@ in
       # against the cask's version.
       goose-pkg
 
-      # Terminal multiplexer (tmux replacement). Pinned in lib/mkdarwin.nix
-      # (nixpkgs lags; the sh05.goose plugin needs >= 0.9.2).
-      herdr-pkg
-
       # Secret CLI
       _1password-cli
     ]
@@ -308,12 +304,15 @@ in
 
   # Akari theme — centralised theme/palette management via the upstream
   # home-manager module (cappyzawa/akari-theme). Covers bat, delta, fzf,
-  # gh-dash, ghostty, lazygit, starship, and zsh-syntax-highlighting.
-  # herdr is NOT covered by the module — its akari-night palette is
-  # hand-written in config/herdr/config.toml (candidate for an upstream PR).
+  # gh-dash, lazygit, starship, and zsh-syntax-highlighting.
+  # Rex is NOT covered by the module and keeps its theme in app settings; the
+  # module's Ghostty palette file is linked into ~/.config/rex/themes below
+  # for a one-time Import Theme. The module's own ghostty target is off
+  # because Ghostty is no longer installed.
   akari = {
     enable = true;
     variant = "night";
+    ghostty.enable = false;
   };
 
   # XDG config file symlinks
@@ -329,8 +328,13 @@ in
     "zsh/50_setopt.zsh".source = mutableConfigSource "zsh/50_setopt.zsh";
     "zsh/60_agents.zsh".source = ../../config/zsh/60_agents.zsh;
     "zsh/80_custom.zsh".source = mutableConfigSource "zsh/80_custom.zsh";
-    # Herdr's writable config is user-owned too; never link it into Git or
-    # the store. config/herdr/config.toml remains an optional manual template.
+    # Rex: link the single file, not ~/.config/rex — Rex reads only
+    # init.lua (and files it `require`s) there; its state lives in
+    # ~/Library/Application Support/rex.
+    "rex/init.lua".source = mutableConfigSource "rex/init.lua";
+    # Akari Night as a Ghostty palette file, which Rex's
+    # `client.theme.import` / Settings > Themes > Import Theme reads.
+    "rex/themes/akari-night".source = "${inputs.akari-theme}/dist/ghostty/akari-night";
   } // lib.optionalAttrs (providerHelperNames != [ ]) {
     "zsh/61_goose_provider_helpers.zsh".text = providerHelpersContent;
   };
@@ -342,27 +346,11 @@ in
   home.file.".agents/skills/parallel-worktree-codex".source =
     ../../.agents/skills/parallel-worktree-codex;
 
-  # Goose static plugin source; user runtime config, auth, sessions and state
-  # are not linked into the store.
+  # Goose static plugin source (hooks that report goose's state to Rex via
+  # OSC 7501); user runtime config, auth, sessions and state are not linked
+  # into the store.
   home.file.".agents/plugins/sh05-goose".source =
-    ../../config/herdr/plugins/sh05.goose;
-
-  # Register the locked static plugin source with Herdr. This does not put
-  # Herdr's mutable config or state into the store, and never restarts its
-  # running server if that server is too old for the plugin.
-  home.activation.herdrGoosePlugin = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
-    herdr_bin="${herdr-pkg}/bin/herdr"
-    plugin_dir="${../../config/herdr/plugins/sh05.goose}"
-    if [ -x "$herdr_bin" ] && [ -d "$plugin_dir" ]; then
-      # Re-link when missing or registered at a different locked source.
-      linked=$("$herdr_bin" plugin list --plugin sh05.goose --json 2>/dev/null \
-        | ${pkgs.jq}/bin/jq -r '.result.plugins[0].plugin_root // empty' 2>/dev/null || true)
-      if [ "$linked" != "$plugin_dir" ]; then
-        $DRY_RUN_CMD "$herdr_bin" plugin link "$plugin_dir" \
-          || warnEcho "herdr: failed to link $plugin_dir (run 'herdr plugin link' by hand)"
-      fi
-    fi
-  '';
+    ../../config/goose/plugins/sh05-goose;
 
   # Goose runtime config is mutable and never copied back into Git. The
   # historical public config/goose/config.yaml is user-specific and not a
@@ -371,7 +359,7 @@ in
   #
   # Home Manager removes old generation-owned links if their target is absent
   # in the new generation. This preflight fails before writeBoundary for an old
-  # HM-generation or direct legacy checkout links for Goose or Herdr,
+  # HM-generation or direct legacy checkout links for Goose,
   # requiring separately approved ownership release instead of deleting them.
   home.activation.gooseConfigPreflight = lib.hm.dag.entryBefore [ "writeBoundary" ] ''
     ${darwinConfig.system.build.aiOwnershipPreflight}
@@ -475,23 +463,12 @@ in
           mkdir -p "$HOME/.zsh/Completions"
           fpath=("$HOME/.zsh/Completions" $fpath)
 
-          if command -v herdr &> /dev/null; then
-            herdr_completion="$HOME/.zsh/Completions/_herdr"
-            herdr_completion_tmp="$herdr_completion.tmp"
-            # Key the cache on the resolved store path, not mtime: every
-            # /nix/store file has mtime 1, so `-ot` never saw a herdr bump.
-            herdr_bin="''${$(command -v herdr):A}"
-
-            if [[ ! -s "$herdr_completion" || ! -r "$herdr_completion.src" || "$(< "$herdr_completion.src")" != "$herdr_bin" ]]; then
-              if herdr completion zsh >| "$herdr_completion_tmp" 2> /dev/null; then
-                mv "$herdr_completion_tmp" "$herdr_completion"
-                print -r -- "$herdr_bin" >| "$herdr_completion.src"
-              else
-                rm -f "$herdr_completion_tmp"
-              fi
-            fi
-
-            unset herdr_bin herdr_completion herdr_completion_tmp
+          # Rex puts the directory of its server's `rex` binary in REX_BIN_DIR
+          # and prepends it to PATH, but nix-darwin's /etc/zshenv rebuilds PATH
+          # afterwards, so put it back. Never via home.sessionPath: outside Rex
+          # the variable is empty and would add an empty PATH entry.
+          if [[ -n "''${REX_BIN_DIR:-}" ]]; then
+            export PATH="$REX_BIN_DIR:$PATH"
           fi
 
           # Source custom zsh configs
@@ -509,11 +486,6 @@ in
 
           if command -v mise &> /dev/null; then
             eval "$(mise activate zsh)"
-          fi
-
-          # Auto start herdr (HERDR_ENV=1 is set inside herdr panes)
-          if command -v herdr &> /dev/null && [ -z "$HERDR_ENV" ] && [[ $TERM_PROGRAM != "vscode" ]]; then
-            exec herdr
           fi
         '')
       ];
@@ -833,31 +805,6 @@ in
       enableZshIntegration = true;
       icons = "auto";
       git = true;
-    };
-
-    # Ghostty — theme is supplied by the akari module; remaining options below.
-    # The Ghostty app itself is installed via Homebrew (no aarch64-darwin pkg
-    # in nixpkgs), so we null the home-manager package and only generate the
-    # config + theme files under $XDG_CONFIG_HOME/ghostty/.
-    ghostty = {
-      enable = true;
-      package = null;
-      settings = {
-        macos-titlebar-style = "hidden";
-        desktop-notifications = true;
-        font-family = [
-          "Moralerspace Argon NF"
-          "Hack Nerd Font Mono"
-          "Hiragino Kaku Gothic ProN"
-        ];
-        font-family-bold = "Moralerspace Argon NF";
-        font-family-italic = "Moralerspace Argon NF";
-        font-family-bold-italic = "Moralerspace Argon NF";
-        keybind = [ "command+k=text:\\x0c" ];
-        # Left Option sends Alt/Meta so herdr / zsh / nvim alt+ bindings work;
-        # right Option keeps composing special characters.
-        macos-option-as-alt = "left";
-      };
     };
 
     # Neovim (minimal - plugins managed by lazy.nvim)

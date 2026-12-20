@@ -57,7 +57,7 @@ git clone https://github.com/sh05/dotfiles.git ~/ghq/github.com/sh05/dotfiles
 cd ~/ghq/github.com/sh05/dotfiles
 ```
 
-多くの `xdg.configFile` は out-of-store symlink で `~/.config` にリンクされるため、NeoVim などのツールが直接更新できます。ただし、すべての設定がこの方式ではありません。Goose と Herdr の runtime config はユーザー所有としてこのリポジトリからリンクせず、Herdr には自動 seed はありません。別の場所へ clone する場合は、`mkDarwin` のホストエントリで `dotfilesRoot` を指定してください。
+多くの `xdg.configFile` は out-of-store symlink で `~/.config` にリンクされるため、NeoVim などのツールが直接更新できます。ただし、すべての設定がこの方式ではありません。Goose の runtime config はユーザー所有としてこのリポジトリからリンクせず、Rex の外観設定はアプリ内に保存されます。別の場所へ clone する場合は、`mkDarwin` のホストエントリで `dotfilesRoot` を指定してください。
 
 `darwinConfigurations` の各エントリは `(マシン, ユーザー)` の組です。既定の `sh05MacMini` エントリは作者アカウント `nakamotoshougo` 向けです。
 
@@ -155,7 +155,7 @@ make rollback  # 前の世代にロールバック
 ```
 
 - 基本はリポジトリ配下の `config/` や `nix/` を編集して、`make switch` で反映します。
-- `xdg.configFile` で管理する `~/.config/<tool>` の多くは、リポジトリへ向いた out-of-store symlink です。リンク先を編集するとリポジトリのファイルが変わります。Goose と Herdr の runtime config はリンク・自動同期しません。
+- `xdg.configFile` で管理する `~/.config/<tool>` の多くは、リポジトリへ向いた out-of-store symlink です。リンク先を編集するとリポジトリのファイルが変わります。Goose の runtime config はリンク・自動同期しません。
 - `make switch` は宣言されたリンクを張り直しますが、リポジトリ側の元ファイルの内容は上書きしません。未コミット変更は再適用後も残りますが、`git checkout` や `git reset` で失われるため、忘れずにコミットしてください。
 - `make switch` は「今の `flake.lock` を使って」現在ホストの設定を再ビルドして適用します（依存バージョンは更新しません）。
 - `make update` は `nix flake update` で `flake.lock` を更新したうえで適用します（依存バージョン更新を含みます）。
@@ -187,7 +187,7 @@ make rollback                      # 前の世代に戻す
 |----------|-----|----------------|--------------|
 | `home.packages`（nixpkgs から） | `kubectl` | ✅ `flake.lock` | ✅ |
 | `home.packages`（`lib/mkdarwin.nix` の derivation から） | `ccstatusline`, `goose`, `clusterctl` | ✅ URL + hash | ✅ |
-| `nix/darwin` の `homebrew.casks` | `ghostty`, `block-goose` | ❌ 常に最新 | ❌ |
+| `nix/darwin` の `homebrew.casks` | `block-goose`, `rectangle` | ❌ 常に最新 | ❌ |
 
 3つとも宣言的で、`make switch` は flake の記述に収束します。違うのは Homebrew だけが
 `flake.lock` に何も記録しない点です。cask は switch のたびに更新され、`make rollback`
@@ -221,6 +221,39 @@ make switch
 これはリリースのたびにアセットが上書きされるため、hash を固定しても後から壊れます。
 しかも原因となるコミットが残りません。
 
+### Rex（ターミナル + マルチプレクサ）
+
+[Rex](https://www.superlogical.com/rex/docs/what-is-rex) は以前の Ghostty + Herdr の組み合わせを置き換えます。
+libghostty ベースのネイティブアプリで、サーバーがセッション・タブ・ペインをアプリ再起動後も保持します。
+Homebrew cask が無いため、手動で入れる唯一の GUI アプリです。
+
+リポジトリで管理するもの:
+
+| 対象 | 場所 |
+| --- | --- |
+| キーバインド・カスタムアクション・resume rule | `config/rex/init.lua` → `~/.config/rex/init.lua`（out-of-store link。`rex config reload` で反映） |
+| Import Theme 用の Akari Night パレット | `~/.config/rex/themes/akari-night`（`akari-theme` input から） |
+| `rex` CLI の `PATH` | `REX_BIN_DIR` を zsh init で再追加（nix-darwin が `PATH` を作り直すため） |
+| Goose タブの状態表示 | `sh05-goose` Goose plugin の hook が OSC 7501 を tty へ書く |
+
+キーバインドは Herdr/tmux 時代の prefix をキーシーケンスで再現しています。`Ctrl-k` の後に
+`|`/`-` 分割、`h/j/k/l` フォーカス、`Shift-h/j/k/l` 移動、`z` ズーム、`x` 閉じる、
+`c`/`n`/`p`/`1`-`9` タブ、`s` セッション切替、`v`/`[` コピーモード（vi キー）、`r` リサイズモード、
+`i` status glance、`a` Goose タブ、`Ctrl-k` で `Ctrl-k` そのものを送信。Rex 既定の Cmd 系ショートカットも
+使えます。`rex keymap` で確認できます。
+
+アプリ設定として保存されるため、初回だけアプリ側で行う設定:
+
+1. superlogical.com から Rex for Mac をダウンロードし `/Applications` へ置く。
+2. Settings → Terminal → Typography: `Moralerspace Argon NF`、fallback に
+   `Hack Nerd Font Mono`, `Hiragino Kaku Gothic ProN`。
+3. Settings → Themes → Import Theme で `~/.config/rex/themes/akari-night` を読み込み、Dark Mode に選ぶ。
+4. Settings → Terminal → Keyboard → Option key: `Left sends Alt`。
+5. コマンドパレット（`Cmd+Shift+P`）→ **Install Rex for Agents**（または `rex skill setup`）。
+   Claude Code（`~/.claude`）と Codex（`~/.codex/hooks.json`）に Rex の skill と session hook を入れます。
+   Rex サーバー再起動後の Claude Code の再開はこの hook 経由です。
+6. スクリプトからペインを操作する（`rex do pane.split …`）場合はアプリ設定で Remote Control を有効にする。
+
 ### ホストごとの AI ツール方針
 
 Claude Code と Antigravity はホスト単位の typed opt-in です。
@@ -235,8 +268,7 @@ CLI と GUI cask を追加します。
 選択するには Claude Code も有効である必要があり、Nix assertion で検査します。
 
 これらの opt-in は、別手段でインストールしたアプリ、エディタ拡張、認証情報の撤去を保証しません。
-Goose CLI と `block-goose` cask、Herdr、Codex はこれらの flag と独立した共通宣言として維持されます。
-plugin の登録時に稼働中の Herdr server を自動再起動することもありません。
+Goose CLI と `block-goose` cask、Codex はこれらの flag と独立した共通宣言として維持されます。
 
 > **Homebrew cleanup はデータを削除する可能性があります。** 共通 Darwin 設定は
 > `homebrew.onActivation.cleanup = "zap"` です。Antigravity を無効にするなど cask が未宣言になると、
@@ -296,7 +328,7 @@ directory は保持されます。一度だけの seed で、以降の同期・�
 も file も作成しません。`seedSource` は明示的にレビューした非secret template に限ります。path 型の source は Nix が
 world-readable な store へコピーする可能性があります。
 
-read-only ownership preflight は Goose と Herdr の runtime config の両方について、古い
+read-only ownership preflight は Goose の runtime config について、古い
 Home Manager generation link や checkout（移動済みを含む）への旧 link を検出すると停止し、
 Home Manager cleanup による誤削除を防ぎます。checkout 以外でも同じパス末尾の link を安全側に
 拒否する場合があります。自動削除・移行はせず、所有権の移行は別途承認が必要です。
@@ -309,7 +341,7 @@ Home Manager cleanup による誤削除を防ぎます。checkout 以外でも�
 静的 Goose integration source は flake revision に pin されます。`sh05-goose` plugin と
 `parallel-worktree-goose` skill（公式の[plugin guide](https://goose-docs.ai/docs/guides/context-engineering/plugins)、
 [skills guide](https://goose-docs.ai/docs/guides/context-engineering/using-skills)を参照）を配布します。
-この Skill は Herdr の worktree と Goose session による並行作業、指示送信、復旧、cleanup を扱います。
+この Skill は Git worktree と Goose session による並行作業（Herdr 前提の手順は Rex 移行前のまま）、指示送信、復旧、cleanup を扱います。
 原則は workspace / tab を使い、pane は分割しません。手順と評価ケースは
 [`.agents/skills/parallel-worktree-goose/`](.agents/skills/parallel-worktree-goose/) にあります。
 Codex CLI 用の `parallel-worktree-codex` Skill も追加しました。Codex の native subagent、
@@ -321,9 +353,6 @@ plugin の lifecycle hooks は Skill とは別に維持します。provider-neut
 `ask-pane` helper は `config/zsh/60_agents.zsh` で管理します。provider-specific wrapper は
 `dotfiles.goose.providerHelpers` で選択されたものだけ生成します。`"claude-code"` wrapper を使うには
 `dotfiles.ai.claudeCode.enable` も有効でなければならず、assertion が矛盾を拒否します。
-Herdr の `~/.config/herdr/config.toml` もユーザー所有で、Nix はリンク・seed・同期しません。
-公開 `config/herdr/config.toml` は必要な場合の手動 template です。logs/state/認証情報も Git や
-store の外に置きます。pin された plugin の登録時に稼働中の Herdr server は自動再起動しません。
 
 注意すべき罠が2つあります。
 

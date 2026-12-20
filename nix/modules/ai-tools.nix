@@ -11,7 +11,6 @@ let
   cfg = config.dotfiles;
   home = config.home-manager.users.${username}.home.homeDirectory;
   gooseTarget = "${config.home-manager.users.${username}.xdg.configHome}/goose/config.yaml";
-  herdrTarget = "${config.home-manager.users.${username}.xdg.configHome}/herdr/config.toml";
   ownershipPreflight = pkgs.writeShellScript "dotfiles-ai-ownership-preflight" ''
     set -e
     ${pkgs.python3}/bin/python3 ${../home/goose-config-activation.py} preflight \
@@ -19,12 +18,6 @@ let
       --target ${lib.escapeShellArg gooseTarget} \
       --store-dir ${lib.escapeShellArg builtins.storeDir} \
       --legacy-source ${lib.escapeShellArg "${dotfilesRoot}/config/goose/config.yaml"}
-    ${pkgs.python3}/bin/python3 ${../home/goose-config-activation.py} preflight \
-      --home ${lib.escapeShellArg home} \
-      --target ${lib.escapeShellArg herdrTarget} \
-      --store-dir ${lib.escapeShellArg builtins.storeDir} \
-      --legacy-source ${lib.escapeShellArg "${dotfilesRoot}/config/herdr/config.toml"} \
-      --label herdr
   '';
 in
 {
@@ -75,12 +68,12 @@ in
   };
 
   # Home Manager runs in postActivation, after Homebrew and other system
-  # changes. Check mutable Goose and Herdr configs before those effects, then
+  # changes. Check the mutable Goose config before those effects, then
   # repeat before HM's write boundary. darwin-rebuild may already have set
   # the system profile before this activation script starts.
   config.system.build.aiOwnershipPreflight = ownershipPreflight;
   config.system.activationScripts.preActivation.text = lib.mkBefore ''
-    echo "Checking Goose and Herdr config ownership before system activation" >&2
+    echo "Checking Goose config ownership before system activation" >&2
     /usr/bin/sudo -u ${lib.escapeShellArg username} --set-home ${ownershipPreflight}
   '';
 
