@@ -284,8 +284,9 @@ wrappers. Selecting `"claude-code"` requires Claude Code to be enabled (a Nix
 assertion). This is host distribution policy, not a Goose YAML setting.
 
 These opt-ins do not promise to remove apps installed by other means, editor
-extensions, or authentication. The Goose CLI and `block-goose` cask, Herdr, and
-Codex remain common declarations regardless of these flags. Plugin registration
+extensions, or authentication. The Goose CLI and `block-goose` cask and
+Codex remain common declarations regardless of these flags; Herdr follows
+`dotfiles.terminal`. Plugin registration
 does not automatically restart an already-running Herdr server.
 
 > **Homebrew cleanup can remove data.** The shared Darwin configuration sets
@@ -352,8 +353,8 @@ uses no-clobber creation, so an existing file, symlink, or directory is preserve
 It is a one-time seed, not ongoing synchronization. In dry-run mode no directory
 or file is created. `seedSource` must be explicitly reviewed and non-secret: Nix can copy a path-typed source into its world-readable store.
 
-A read-only preflight checks both `~/.config/goose/config.yaml` and
-`~/.config/herdr/config.toml`. It fails closed on old Home Manager generation
+A read-only preflight checks `~/.config/goose/config.yaml` and, on
+`ghostty-herdr` hosts, `~/.config/herdr/config.toml`. It fails closed on old Home Manager generation
 links or legacy links into a checkout (including relocated checkouts), so
 Home Manager cleanup cannot silently remove them. Stop and arrange a separately
 approved one-time ownership migration; activation never removes or migrates

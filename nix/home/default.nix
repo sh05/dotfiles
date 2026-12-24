@@ -67,8 +67,9 @@ let
   # Status helper scripts (migrated from the pre-Nix ~/.mySetting).
   # get_context / get_cwd_from_grandparent are referenced by name from
   # config/ccstatusline/settings.json; status-glance is bound to prefix+i
-  # in config/herdr/config.toml and config/rex/init.lua (herdr v1 has no status bar widgets, so the
-  # old tmux status-line scripts live on as an on-demand overlay pane).
+  # in config/herdr/config.toml and config/rex/init.lua (herdr v1 has no
+  # status bar widgets, so the old tmux status-line scripts live on as an
+  # on-demand overlay pane).
   statusScripts = rec {
     get-context = pkgs.writeShellScriptBin "get_context" ''
       echo "󱃾 $(${pkgs.yq-go}/bin/yq .current-context ~/.kube/config)"

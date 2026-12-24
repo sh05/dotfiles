@@ -10,8 +10,9 @@
 if [[ -n "${REX_BLOCK:-}" ]] && has 'rex'; then
   # Rex (dotfiles.terminal = "rex"). <pane> is a block ID, label, position,
   # or ID suffix of 4+ characters (`rex ls` lists them). Waits while the
-  # target reports `working` via OSC 7501 (Claude Code through Rex's hook,
-  # Goose through the sh05-goose plugin).
+  # target reports `working` via OSC 7501 (Goose through the sh05-goose
+  # plugin; other agents only if they report it). A target that never
+  # reports is read after 15s.
   ask-pane() {
     if (( $# < 2 )); then
       print -u2 "usage: ask-pane <block-id-or-label> <prompt...>"

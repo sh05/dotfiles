@@ -112,14 +112,16 @@ rex.action({
   category = "Agents",
   keywords = { "goose", "agent", "ai" },
   run = function(ctx, _)
-    local opts = {}
+    -- Leave `options` out entirely without a cwd: an empty Lua table is
+    -- ambiguous (JSON [] vs {}) when it is sent to the server.
+    local node = { flavor = SHELL }
     local cwd = ctx.block_id and block_cwd(ctx.block_id)
     if cwd then
-      opts.cwd = cwd
+      node.options = { cwd = cwd }
     end
     local w, err = rex.session.new_window({
       window_label = "goose",
-      layout = rex.layout.block({ flavor = SHELL, options = opts }),
+      layout = rex.layout.block(node),
     })
     if err ~= nil then
       error(err, 0)

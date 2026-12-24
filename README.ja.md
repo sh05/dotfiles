@@ -273,7 +273,7 @@ CLI と GUI cask を追加します。
 選択するには Claude Code も有効である必要があり、Nix assertion で検査します。
 
 これらの opt-in は、別手段でインストールしたアプリ、エディタ拡張、認証情報の撤去を保証しません。
-Goose CLI と `block-goose` cask、Herdr、Codex はこれらの flag と独立した共通宣言として維持されます。
+Goose CLI と `block-goose` cask、Codex はこれらの flag と独立した共通宣言として維持されます。Herdr は `dotfiles.terminal` に従います。
 plugin の登録時に稼働中の Herdr server を自動再起動することもありません。
 
 > **Homebrew cleanup はデータを削除する可能性があります。** 共通 Darwin 設定は
@@ -334,7 +334,7 @@ directory は保持されます。一度だけの seed で、以降の同期・�
 も file も作成しません。`seedSource` は明示的にレビューした非secret template に限ります。path 型の source は Nix が
 world-readable な store へコピーする可能性があります。
 
-read-only ownership preflight は Goose と Herdr の runtime config の両方について、古い
+read-only ownership preflight は Goose の runtime config（`ghostty-herdr` ホストでは Herdr の config も）について、古い
 Home Manager generation link や checkout（移動済みを含む）への旧 link を検出すると停止し、
 Home Manager cleanup による誤削除を防ぎます。checkout 以外でも同じパス末尾の link を安全側に
 拒否する場合があります。自動削除・移行はせず、所有権の移行は別途承認が必要です。
