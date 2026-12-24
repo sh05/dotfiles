@@ -1,15 +1,17 @@
-# Provider-neutral Rex pane orchestration.
-# Goose provider-specific wrappers live in config/zsh/61_goose_provider_helpers.zsh.
-# That generated file is present only when selected by the typed host policy.
+# Provider-neutral agent pane orchestration (Rex or Herdr, whichever this
+# shell runs in). Goose provider-specific wrappers live in
+# config/zsh/61_goose_provider_helpers.zsh. That generated file is present
+# only when selected by the typed host policy.
 #
-# ask-pane <block-id-or-label> <prompt...>
-#   Types <prompt> into another Rex terminal (an agent's pane), waits while
-#   that terminal reports `working` via OSC 7501 (Claude Code through Rex's
-#   hook, Goose through the sh05-goose plugin), then prints its screen.
-#   Targets resolve like every rex command: full ID, label, position, or an
-#   ID suffix of 4+ characters (`rex ls` lists them).
+# ask-pane <pane> <prompt...>
+#   Types <prompt> into another agent's pane, waits for that agent to finish
+#   its turn, then prints what it shows.
 #   ASK_PANE_TIMEOUT_MS (default 600000) bounds the wait.
 if [[ -n "${REX_BLOCK:-}" ]] && has 'rex'; then
+  # Rex (dotfiles.terminal = "rex"). <pane> is a block ID, label, position,
+  # or ID suffix of 4+ characters (`rex ls` lists them). Waits while the
+  # target reports `working` via OSC 7501 (Claude Code through Rex's hook,
+  # Goose through the sh05-goose plugin).
   ask-pane() {
     if (( $# < 2 )); then
       print -u2 "usage: ask-pane <block-id-or-label> <prompt...>"
@@ -42,5 +44,19 @@ if [[ -n "${REX_BLOCK:-}" ]] && has 'rex'; then
       print -u2 "ask-pane: timed out after ${timeout_s}s; printing the screen anyway"
     fi
     rex capture -b "$target" --trim --unwrap
+  }
+elif has 'herdr'; then
+  # Herdr (dotfiles.terminal = "ghostty-herdr", the default).
+  # <pane> is a pane id or agent name.
+  ask-pane() {
+    if (( $# < 2 )); then
+      print -u2 "usage: ask-pane <pane-id-or-agent-name> <prompt...>"
+      return 2
+    fi
+    local target_pane="$1"
+    shift
+    herdr agent prompt "$target_pane" "$*" --wait \
+      --timeout "${ASK_PANE_TIMEOUT_MS:-600000}" || return
+    herdr agent read "$target_pane"
   }
 fi

@@ -5,6 +5,12 @@
   dotfiles.ai.antigravity.enable = true;
   dotfiles.goose.providerHelpers = [ "claude-code" "chatgpt_codex" ];
 
+  # Terminal: Rex instead of the shared default Ghostty + Herdr. Rex rollout is
+  # limited to this host on purpose (see "Rollout policy" in CLAUDE.md).
+  # Switching drops the ghostty cask, which cleanup = "zap" removes with data:
+  # install Rex.app first and run `make switch` from inside Rex.
+  dotfiles.terminal = "rex";
+
   # Host-specific configuration for sh05MacminiM2
   networking = {
     hostName = "sh05MacminiM2";

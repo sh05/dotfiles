@@ -57,7 +57,7 @@ git clone https://github.com/sh05/dotfiles.git ~/ghq/github.com/sh05/dotfiles
 cd ~/ghq/github.com/sh05/dotfiles
 ```
 
-Many `xdg.configFile` entries use out-of-store symlinks so tools like Neovim can update files under `~/.config` directly. Not every config follows that rule: the Goose runtime config is user-owned and is not linked from this repo, and Rex keeps its appearance settings inside the app. Keep the clone path above (or set `dotfilesRoot` in your `mkDarwin` host entry if you use a different location).
+Many `xdg.configFile` entries use out-of-store symlinks so tools like Neovim can update files under `~/.config` directly. Not every config follows that rule: Goose and Herdr runtime configs are user-owned and are not linked from this repo; Herdr has no automatic seed mode. Keep the clone path above (or set `dotfilesRoot` in your `mkDarwin` host entry if you use a different location).
 
 Each `darwinConfigurations` entry is a `(machine, user)` pair. The default `sh05MacMini` entry targets the author's account `nakamotoshougo`.
 
@@ -155,7 +155,7 @@ make rollback  # Rollback to previous generation
 ```
 
 - Edit files under `config/` and `nix/` in this repository, then run `make switch` to apply them.
-- Most `~/.config/<tool>` entries managed through `xdg.configFile` are out-of-store symlinks into this repo, so editing through those links edits the repo file directly. The Goose runtime config is intentionally not linked or synchronized.
+- Most `~/.config/<tool>` entries managed through `xdg.configFile` are out-of-store symlinks into this repo, so editing through those links edits the repo file directly. Goose and Herdr runtime configs are intentionally not linked or synchronized.
 - `make switch` re-creates declared links; it does not overwrite the contents of their repo sources, so uncommitted edits there survive a re-run. Commit them to avoid losing them on a `git checkout` or `git reset`.
 - `make switch` rebuilds and applies the current host configuration using the current `flake.lock` (it does not update dependency versions).
 - `make update` runs `nix flake update` first, then applies the configuration (it includes dependency version updates in `flake.lock`).
@@ -187,7 +187,7 @@ Where a new tool is declared decides how well it can be pinned:
 |-------|---------|----------------|----------|
 | `home.packages`, from nixpkgs | `kubectl` | ✅ via `flake.lock` | ✅ |
 | `home.packages`, from a derivation in `lib/mkdarwin.nix` | `ccstatusline`, `goose`, `clusterctl` | ✅ via URL + hash | ✅ |
-| `homebrew.casks` in `nix/darwin` | `block-goose`, `rectangle` | ❌ always latest | ❌ |
+| `homebrew.casks` in `nix/darwin` | `ghostty`, `block-goose` | ❌ always latest | ❌ |
 
 All three are declarative, and `make switch` converges to whatever the flake
 says. Homebrew is the one that records nothing in `flake.lock`: casks upgrade on
@@ -224,9 +224,15 @@ Always pin a versioned tag. Upstream also publishes a `stable` tag whose assets
 are overwritten in place on each release — pinning a hash against that breaks
 later, with no commit to blame.
 
-### Rex (terminal + multiplexer)
+### Rex (terminal + multiplexer, opt-in per host)
 
-[Rex](https://www.superlogical.com/rex/docs/what-is-rex) replaces the former
+`dotfiles.terminal` picks the terminal stack per host. The shared default is
+`"ghostty-herdr"` (Ghostty cask + Herdr), so hosts that build from this repo
+through a wrapper flake keep it unchanged; only `sh05MacminiM2` sets `"rex"`.
+New tool replacements follow the same rule: put them behind a host option
+whose default keeps the current behaviour, and opt in per host.
+
+On a rex host, [Rex](https://www.superlogical.com/rex/docs/what-is-rex) replaces the
 Ghostty + Herdr pair: a native app on libghostty whose server keeps sessions,
 tabs and panes alive across app restarts. It has no Homebrew cask, so it is the
 one GUI app installed by hand.
@@ -248,7 +254,9 @@ Key bindings keep the Herdr/tmux prefix as key sequences: `Ctrl-k` then
 
 One-time setup, done in the app because Rex stores these as app settings:
 
-1. Download Rex for Mac from superlogical.com and move it to `/Applications`.
+1. Download Rex for Mac from superlogical.com and move it to `/Applications`,
+   then run `make switch` from inside Rex: switching drops the `ghostty` cask,
+   which `cleanup = "zap"` removes together with its data.
 2. Settings → Terminal → Typography: `Moralerspace Argon NF`; fallback fonts
    `Hack Nerd Font Mono`, `Hiragino Kaku Gothic ProN`.
 3. Settings → Themes → Import Theme: `~/.config/rex/themes/akari-night`, then
@@ -276,8 +284,9 @@ wrappers. Selecting `"claude-code"` requires Claude Code to be enabled (a Nix
 assertion). This is host distribution policy, not a Goose YAML setting.
 
 These opt-ins do not promise to remove apps installed by other means, editor
-extensions, or authentication. The Goose CLI and `block-goose` cask and
-Codex remain common declarations regardless of these flags.
+extensions, or authentication. The Goose CLI and `block-goose` cask, Herdr, and
+Codex remain common declarations regardless of these flags. Plugin registration
+does not automatically restart an already-running Herdr server.
 
 > **Homebrew cleanup can remove data.** The shared Darwin configuration sets
 > `homebrew.onActivation.cleanup = "zap"`. When a cask becomes undeclared—for
@@ -343,7 +352,8 @@ uses no-clobber creation, so an existing file, symlink, or directory is preserve
 It is a one-time seed, not ongoing synchronization. In dry-run mode no directory
 or file is created. `seedSource` must be explicitly reviewed and non-secret: Nix can copy a path-typed source into its world-readable store.
 
-A read-only preflight checks `~/.config/goose/config.yaml`. It fails closed on old Home Manager generation
+A read-only preflight checks both `~/.config/goose/config.yaml` and
+`~/.config/herdr/config.toml`. It fails closed on old Home Manager generation
 links or legacy links into a checkout (including relocated checkouts), so
 Home Manager cleanup cannot silently remove them. Stop and arrange a separately
 approved one-time ownership migration; activation never removes or migrates
@@ -360,8 +370,7 @@ Static Goose integration sources are pinned to this flake revision: the
 `sh05-goose` plugin and `parallel-worktree-goose` skill (see the upstream
 [plugin guide](https://goose-docs.ai/docs/guides/context-engineering/plugins)
 and [skills guide](https://goose-docs.ai/docs/guides/context-engineering/using-skills)).
-The skill coordinates separate Git worktrees and Goose sessions (its Herdr
-commands still predate the move to Rex), including
+The skill coordinates separate Herdr worktrees and Goose sessions, including
 safe prompt submission, recovery, and cleanup. It defaults to workspaces/tabs
 without split panes. Guidance and eval scenarios are in
 [`.agents/skills/parallel-worktree-goose/`](.agents/skills/parallel-worktree-goose/).
@@ -376,6 +385,11 @@ The provider-neutral `ask-pane` helper is source-controlled in
 `config/zsh/60_agents.zsh`; provider-specific wrappers are generated only when
 selected in `dotfiles.goose.providerHelpers`. The `"claude-code"` wrapper requires
 `dotfiles.ai.claudeCode.enable`; an assertion rejects the inconsistent policy.
+Herdr's `~/.config/herdr/config.toml` is also user-owned: it is not linked,
+seeded, or synchronized by Nix. The tracked `config/herdr/config.toml` is an
+optional manual template, not a live runtime file. Herdr logs, state, and
+credentials remain outside Git and the store. Registering the pinned static
+plugin does not automatically restart an already-running Herdr server.
 
 Two installation traps are worth knowing:
 

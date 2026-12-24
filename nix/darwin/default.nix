@@ -7,6 +7,9 @@
 }:
 let
   antigravityCask = lib.optionals config.dotfiles.ai.antigravity.enable [ "antigravity" ];
+  # Rex.app (superlogical.com/rex) has no cask: on rex hosts it is installed
+  # by hand and updates itself. Only ghostty-herdr hosts get the Ghostty cask.
+  terminalCask = lib.optionals (config.dotfiles.terminal == "ghostty-herdr") [ "ghostty" ];
 in
 {
   # Primary user for user-specific settings (required by nix-darwin)
@@ -346,12 +349,7 @@ in
     brews = [
       "mas" # Mac App Store CLI
     ];
-    casks = antigravityCask ++ [
-      # Terminal: Rex.app (superlogical.com/rex) is NOT a cask — install it
-      # from the website; it updates itself (Sparkle). Its config is
-      # config/rex/init.lua; its bundled `rex` CLI is put on PATH via
-      # REX_BIN_DIR (see programs.zsh in nix/home).
-
+    casks = antigravityCask ++ terminalCask ++ [
       # System utilities
       "karabiner-elements"
       "rectangle"
