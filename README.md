@@ -244,29 +244,61 @@ What the repo manages:
 | Key bindings, custom actions, resume rules | `config/rex/init.lua` → `~/.config/rex/init.lua` (out-of-store link; `rex config reload`) |
 | Akari Night palette for Import Theme | `~/.config/rex/themes/akari-night` (from the `akari-theme` input) |
 | `rex` CLI on `PATH` | `REX_BIN_DIR`, re-added in zsh init (nix-darwin rebuilds `PATH`) |
-| Goose tab status | `sh05-goose` Goose plugin hooks write OSC 7501 to the tty |
+| Goose tab status | Nothing to manage: goose ≥ 1.61 reports its own status (working, blocked on approval/question, done, error) via OSC 7501 |
+| Homebrew cleanup | `cleanup = "none"` on `sh05MacminiM2`: undeclared casks (e.g. Ghostty after the switch) stay installed until removed by hand |
 
-Key bindings keep the Herdr/tmux prefix as key sequences: `Ctrl-k` then
-`|`/`-` split, `h/j/k/l` focus, `Shift-h/j/k/l` move, `z` zoom, `x` close,
-`c`/`n`/`p`/`1`-`9` tabs, `s` session switch, `v`/`[` copy mode (vi keys),
-`r` resize mode, `i` status glance, `a` new Goose tab, `Ctrl-k` a literal
-`Ctrl-k`. Rex's own Cmd-based shortcuts still work. Check with `rex keymap`.
+Key bindings keep the Herdr/tmux prefix as key sequences. After `Ctrl-k`:
+
+| Keys | Action |
+| --- | --- |
+| `\|` / `-` | split side by side / stacked |
+| `h/j/k/l`, `Tab`/`Shift-Tab` | focus by direction / next, previous pane |
+| `Shift-h/j/k/l` | move pane |
+| `z`, `x`, `=`, `Shift-p` | zoom, close, balance, rename pane |
+| `c`, `n`/`p`/`Ctrl-]`, `1`-`9` | new tab, next/previous tab, go to tab |
+| `,` or `Shift-t`, `Shift-x` | rename tab, close tab |
+| `w` or `s`, `Shift-n`, `Shift-w`, `Shift-d` | switch, new, rename, close session (Herdr "workspace") |
+| `g` | go to anything |
+| `v` or `[` | copy mode (vi keys: `v`/`V`/`Ctrl-v` select, `y`/Enter yank, `/` `n`) |
+| `r` | resize mode: `h/j/k/l` or arrows; Escape, Enter or `r` leaves; other keys are ignored |
+| `?`, `b`, `o`, `:`, `Shift-r` | key hints, sidebar, activity, command palette, reload init.lua |
+| `i`, `a` | status glance pane, new tab running `goose session` (block label `goose`) |
+| `Ctrl-k` | a literal `Ctrl-k` |
+
+`Cmd+K` clears the screen (sends `Ctrl-L`), as it did in Ghostty; it replaces
+Rex's default `Cmd+K` session switcher. Other Rex Cmd shortcuts still work.
+There is no detach key: quitting the app (`Cmd+Q`) leaves the Rex server and
+its sessions running. Check bindings with `rex keymap`.
 
 One-time setup, done in the app because Rex stores these as app settings:
 
 1. Download Rex for Mac from superlogical.com and move it to `/Applications`,
-   then run `make switch` from inside Rex: switching drops the `ghostty` cask,
-   which `cleanup = "zap"` removes together with its data.
-2. Settings → Terminal → Typography: `Moralerspace Argon NF`; fallback fonts
-   `Hack Nerd Font Mono`, `Hiragino Kaku Gothic ProN`.
-3. Settings → Themes → Import Theme: `~/.config/rex/themes/akari-night`, then
-   pick it for Dark Mode.
+   then run `make switch` from inside Rex. Ghostty stays installed (cleanup is
+   `none` on this host); remove it by hand with `brew uninstall --cask ghostty`
+   once Rex is settled.
+2. Settings → Terminal → Typography: font `Moralerspace Argon NF`, size 13
+   (Ghostty's default). Settings → Terminal → Advanced Font Settings →
+   Fallback fonts, in this order: `Hack Nerd Font Mono`,
+   `Hiragino Kaku Gothic ProN`.
+3. Theme: `rex do client.theme.import path=$HOME/.config/rex/themes/akari-night`
+   (or Settings → Themes → Import Theme; `~/.config` is hidden in the file
+   picker, press `Cmd+Shift+.`). Pick akari-night for **both Light Mode and Dark
+   Mode** — macOS switches appearance automatically here, and Ghostty used
+   akari-night in both. Check that cursor and selection colours came across;
+   if not, set Settings → Terminal → Selection colours to the theme.
 4. Settings → Terminal → Keyboard → Option key: `Left sends Alt`.
-5. Command palette (`Cmd+Shift+P`) → **Install Rex for Agents** (or
+5. Settings → Notifications: turn on Terminal notifications (OSC 9/777, Ghostty's
+   `desktop-notifications`) and Activity sounds (Herdr's `[ui.sound]`).
+   Optionally show Activity by session (Herdr's `agent_panel_sort = "spaces"`).
+6. Settings → Terminal → Selection → Copy on selection: on (Herdr's default).
+   Settings → Terminal → Keyboard → Show key sequence hints: on (shows what can
+   follow `Ctrl-k`).
+7. Command palette (`Cmd+Shift+P`) → **Install Rex for Agents** (or
    `rex skill setup`): installs the Rex skill and session hook for Claude Code
    (`~/.claude`) and Codex (`~/.codex/hooks.json`). Claude Code resumes after a
-   Rex server restart through that hook.
-6. To drive panes from scripts (`rex do pane.split …`), turn on Remote Control
+   Rex server restart through that hook. Goose does not resume (it comes back
+   as a shell in the same directory).
+8. To drive panes from scripts (`rex do pane.split …`), turn on Remote Control
    in the app's settings.
 
 ### Host-level AI tool policy
@@ -368,7 +400,8 @@ update the system profile before activation starts; a failed check is not a
 promise that no system profile changed. Review before any apply.
 
 Static Goose integration sources are pinned to this flake revision: the
-`sh05-goose` plugin and `parallel-worktree-goose` skill (see the upstream
+`sh05-goose` plugin (Herdr hosts only; on Rex hosts goose reports its own
+status) and `parallel-worktree-goose` skill (see the upstream
 [plugin guide](https://goose-docs.ai/docs/guides/context-engineering/plugins)
 and [skills guide](https://goose-docs.ai/docs/guides/context-engineering/using-skills)).
 The skill coordinates separate Herdr worktrees and Goose sessions, including

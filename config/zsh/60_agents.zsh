@@ -8,11 +8,14 @@
 #   its turn, then prints what it shows.
 #   ASK_PANE_TIMEOUT_MS (default 600000) bounds the wait.
 if [[ -n "${REX_BLOCK:-}" ]] && has 'rex'; then
-  # Rex (dotfiles.terminal = "rex"). <pane> is a block ID, label, position,
-  # or ID suffix of 4+ characters (`rex ls` lists them). Waits while the
-  # target reports `working` via OSC 7501 (Goose through the sh05-goose
-  # plugin; other agents only if they report it). A target that never
+  # Rex (dotfiles.terminal = "rex"). <pane> is a block ID, label (goose tabs
+  # opened with prefix+a are labelled "goose"), position, or ID suffix of 4+
+  # characters (`rex ls` lists them). Waits on the status the target reports
+  # via OSC 7501 (goose >= 1.61 reports it itself); a target that never
   # reports is read after 15s.
+  #   exit 0: turn finished   1: timed out   3: agent is waiting on you
+  #   (approval / question) — the screen is printed in every case.
+  #   ASK_PANE_LINES (default 200) limits how much of the screen is printed.
   ask-pane() {
     if (( $# < 2 )); then
       print -u2 "usage: ask-pane <block-id-or-label> <prompt...>"
@@ -23,28 +26,39 @@ if [[ -n "${REX_BLOCK:-}" ]] && has 'rex'; then
     # --submit pastes and presses Enter as one input, so nothing interleaves.
     print -rn -- "$*" | rex send --submit -b "$target" || return
 
-    # Shape-agnostic: any status record in state "working" counts as busy.
-    _ask_pane_busy() {
-      rex block call -b "$1" program_status 2>/dev/null \
-        | jq -e '[.. | objects | select(.state? == "working")] | length > 0' >/dev/null 2>&1
+    # Prints "blocked", "working" or nothing. Shape-agnostic: looks at every
+    # record's `state`, wherever it sits in the reply.
+    _ask_pane_state() {
+      rex block call -b "$1" program_status 2>/dev/null | jq -r '
+        [.. | objects | .state? | strings] as $s
+        | if any($s[]; . == "blocked") then "blocked"
+          elif any($s[]; . == "working") then "working"
+          else empty end' 2>/dev/null
     }
 
     local timeout_s=$(( ${ASK_PANE_TIMEOUT_MS:-600000} / 1000 ))
-    local start=$SECONDS seen_working=0
+    local start=$SECONDS seen_working=0 state rc=1
     while (( SECONDS - start < timeout_s )); do
-      if _ask_pane_busy "$target"; then
+      state=$(_ask_pane_state "$target")
+      if [[ $state == blocked ]]; then
+        print -u2 "ask-pane: $target is waiting for your approval or answer"
+        rc=3
+        break
+      elif [[ $state == working ]]; then
         seen_working=1
       elif (( seen_working )) || (( SECONDS - start >= 15 )); then
-        # Finished, or the agent never reported (no hook): read what's there.
+        # Finished, or the agent never reported: read what's there.
+        rc=0
         break
       fi
       sleep 1
     done
-    unfunction _ask_pane_busy
-    if (( SECONDS - start >= timeout_s )); then
+    unfunction _ask_pane_state
+    if (( rc == 1 )); then
       print -u2 "ask-pane: timed out after ${timeout_s}s; printing the screen anyway"
     fi
-    rex capture -b "$target" --trim --unwrap
+    rex capture -b "$target" --trim --unwrap | tail -n "${ASK_PANE_LINES:-200}"
+    return $rc
   }
 elif has 'herdr'; then
   # Herdr (dotfiles.terminal = "ghostty-herdr", the default).

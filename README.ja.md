@@ -238,26 +238,54 @@ Homebrew cask が無いため、手動で入れる唯一の GUI アプリです�
 | キーバインド・カスタムアクション・resume rule | `config/rex/init.lua` → `~/.config/rex/init.lua`（out-of-store link。`rex config reload` で反映） |
 | Import Theme 用の Akari Night パレット | `~/.config/rex/themes/akari-night`（`akari-theme` input から） |
 | `rex` CLI の `PATH` | `REX_BIN_DIR` を zsh init で再追加（nix-darwin が `PATH` を作り直すため） |
-| Goose タブの状態表示 | `sh05-goose` Goose plugin の hook が OSC 7501 を tty へ書く |
+| Goose タブの状態表示 | 管理不要。goose 1.61 以降は本体が OSC 7501 で状態（working、承認・質問待ちの blocked、done、error）を報告する |
+| Homebrew cleanup | `sh05MacminiM2` は `cleanup = "none"`。宣言から外れた cask（切り替え後の Ghostty など）は手で消すまで残る |
 
-キーバインドは Herdr/tmux 時代の prefix をキーシーケンスで再現しています。`Ctrl-k` の後に
-`|`/`-` 分割、`h/j/k/l` フォーカス、`Shift-h/j/k/l` 移動、`z` ズーム、`x` 閉じる、
-`c`/`n`/`p`/`1`-`9` タブ、`s` セッション切替、`v`/`[` コピーモード（vi キー）、`r` リサイズモード、
-`i` status glance、`a` Goose タブ、`Ctrl-k` で `Ctrl-k` そのものを送信。Rex 既定の Cmd 系ショートカットも
-使えます。`rex keymap` で確認できます。
+キーバインドは Herdr/tmux 時代の prefix をキーシーケンスで再現しています。`Ctrl-k` の後に:
+
+| キー | 動作 |
+| --- | --- |
+| `\|` / `-` | 左右分割 / 上下分割 |
+| `h/j/k/l`、`Tab`/`Shift-Tab` | 方向でフォーカス移動 / 次・前のペイン |
+| `Shift-h/j/k/l` | ペインを移動 |
+| `z`、`x`、`=`、`Shift-p` | ズーム、閉じる、均等化、ペイン名変更 |
+| `c`、`n`/`p`/`Ctrl-]`、`1`-`9` | 新規タブ、次・前のタブ、タブへ移動 |
+| `,` または `Shift-t`、`Shift-x` | タブ名変更、タブを閉じる |
+| `w` または `s`、`Shift-n`、`Shift-w`、`Shift-d` | セッション（Herdr の workspace）の切替・新規・名前変更・閉じる |
+| `g` | Go to Anything |
+| `v` または `[` | コピーモード（vi キー: `v`/`V`/`Ctrl-v` 選択、`y`/Enter コピー、`/` `n`） |
+| `r` | リサイズモード: `h/j/k/l` か矢印。Escape・Enter・`r` で抜ける。他のキーは無視 |
+| `?`、`b`、`o`、`:`、`Shift-r` | キーヒント、サイドバー、Activity、コマンドパレット、init.lua 再読込 |
+| `i`、`a` | status glance ペイン、`goose session` を起動する新規タブ（ブロック名 `goose`） |
+| `Ctrl-k` | `Ctrl-k` そのものを送信 |
+
+`Cmd+K` は Ghostty 時代と同じく画面クリア（`Ctrl-L` を送信）です。Rex 既定の `Cmd+K`（セッション切替）を
+置き換えています。他の Rex の Cmd 系ショートカットはそのまま使えます。detach キーはありません。
+アプリを終了（`Cmd+Q`）してもサーバーとセッションは残ります。`rex keymap` で確認できます。
 
 アプリ設定として保存されるため、初回だけアプリ側で行う設定:
 
-1. superlogical.com から Rex for Mac をダウンロードし `/Applications` へ置き、Rex の中から `make switch` する。
-   切り替えで `ghostty` cask が外れ、`cleanup = "zap"` によりデータごと削除されます。
-2. Settings → Terminal → Typography: `Moralerspace Argon NF`、fallback に
-   `Hack Nerd Font Mono`, `Hiragino Kaku Gothic ProN`。
-3. Settings → Themes → Import Theme で `~/.config/rex/themes/akari-night` を読み込み、Dark Mode に選ぶ。
+1. superlogical.com から Rex for Mac をダウンロードして `/Applications` へ置き、Rex の中から `make switch` する。
+   このホストは cleanup が `none` なので Ghostty はそのまま残ります。Rex に慣れたら
+   `brew uninstall --cask ghostty` で手動で消してください。
+2. Settings → Terminal → Typography: フォント `Moralerspace Argon NF`、サイズ 13（Ghostty の既定値）。
+   Settings → Terminal → Advanced Font Settings → Fallback fonts に、この順で
+   `Hack Nerd Font Mono`、`Hiragino Kaku Gothic ProN`。
+3. テーマ: `rex do client.theme.import path=$HOME/.config/rex/themes/akari-night`
+   （または Settings → Themes → Import Theme。ファイル選択では `~/.config` が隠しフォルダなので `Cmd+Shift+.`）。
+   **Light Mode と Dark Mode の両方**で akari-night を選ぶ。このマシンは外観が自動で切り替わり、
+   Ghostty はどちらでも akari-night でした。カーソルと選択の色が取り込まれたか確認し、
+   取り込まれていなければ Settings → Terminal → Selection の色をテーマに合わせる。
 4. Settings → Terminal → Keyboard → Option key: `Left sends Alt`。
-5. コマンドパレット（`Cmd+Shift+P`）→ **Install Rex for Agents**（または `rex skill setup`）。
+5. Settings → Notifications: Terminal notifications（OSC 9/777、Ghostty の `desktop-notifications`）と
+   Activity sounds（Herdr の `[ui.sound]`）を有効にする。必要なら Activity をセッションごとに表示
+   （Herdr の `agent_panel_sort = "spaces"`）。
+6. Settings → Terminal → Selection → Copy on selection を有効にする（Herdr の既定）。
+   Settings → Terminal → Keyboard → Show key sequence hints を有効にする（`Ctrl-k` の後に押せるキーが出る）。
+7. コマンドパレット（`Cmd+Shift+P`）→ **Install Rex for Agents**（または `rex skill setup`）。
    Claude Code（`~/.claude`）と Codex（`~/.codex/hooks.json`）に Rex の skill と session hook を入れます。
-   Rex サーバー再起動後の Claude Code の再開はこの hook 経由です。
-6. スクリプトからペインを操作する（`rex do pane.split …`）場合はアプリ設定で Remote Control を有効にする。
+   Rex サーバー再起動後の Claude Code の再開はこの hook 経由です。Goose は再開せず、同じディレクトリのシェルに戻ります。
+8. スクリプトからペインを操作する（`rex do pane.split …`）場合はアプリ設定で Remote Control を有効にする。
 
 ### ホストごとの AI ツール方針
 
@@ -344,7 +372,7 @@ Home Manager cleanup による誤削除を防ぎます。checkout 以外でも�
 ただし `darwin-rebuild switch` を直接使うと activation 前に system profile が更新される場合があり、
 検査失敗時にシステム状態が完全に不変とは限りません。適用前に確認してください。
 
-静的 Goose integration source は flake revision に pin されます。`sh05-goose` plugin と
+静的 Goose integration source は flake revision に pin されます。`sh05-goose` plugin（Herdr ホストのみ。Rex ホストでは goose 本体が状態を報告）と
 `parallel-worktree-goose` skill（公式の[plugin guide](https://goose-docs.ai/docs/guides/context-engineering/plugins)、
 [skills guide](https://goose-docs.ai/docs/guides/context-engineering/using-skills)を参照）を配布します。
 この Skill は Herdr の worktree と Goose session による並行作業、指示送信、復旧、cleanup を扱います。
