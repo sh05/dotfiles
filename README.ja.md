@@ -221,6 +221,44 @@ make switch
 これはリリースのたびにアセットが上書きされるため、hash を固定しても後から壊れます。
 しかも原因となるコミットが残りません。
 
+### Rex（ターミナル + マルチプレクサ、ホストごとに opt-in）
+
+`dotfiles.terminal` でホストごとにターミナル構成を選びます。共通の既定値は `"ghostty-herdr"`（Ghostty cask + Herdr）で、
+wrapper flake 経由でこのリポジトリを使うホストは変わりません。`"rex"` にしているのは `sh05MacminiM2` だけです。
+今後ツールを置き換えるときも同じ方針で、既定値が現在の挙動のままになるホスト単位の option にして、ホストごとに opt-in します。
+
+rex ホストでは [Rex](https://www.superlogical.com/rex/docs/what-is-rex) が Ghostty + Herdr の組み合わせを置き換えます。
+libghostty ベースのネイティブアプリで、サーバーがセッション・タブ・ペインをアプリ再起動後も保持します。
+Homebrew cask が無いため、手動で入れる唯一の GUI アプリです。
+
+リポジトリで管理するもの:
+
+| 対象 | 場所 |
+| --- | --- |
+| キーバインド・カスタムアクション・resume rule | `config/rex/init.lua` → `~/.config/rex/init.lua`（out-of-store link。`rex config reload` で反映） |
+| Import Theme 用の Akari Night パレット | `~/.config/rex/themes/akari-night`（`akari-theme` input から） |
+| `rex` CLI の `PATH` | `REX_BIN_DIR` を zsh init で再追加（nix-darwin が `PATH` を作り直すため） |
+| Goose タブの状態表示 | `sh05-goose` Goose plugin の hook が OSC 7501 を tty へ書く |
+
+キーバインドは Herdr/tmux 時代の prefix をキーシーケンスで再現しています。`Ctrl-k` の後に
+`|`/`-` 分割、`h/j/k/l` フォーカス、`Shift-h/j/k/l` 移動、`z` ズーム、`x` 閉じる、
+`c`/`n`/`p`/`1`-`9` タブ、`s` セッション切替、`v`/`[` コピーモード（vi キー）、`r` リサイズモード、
+`i` status glance、`a` Goose タブ、`Ctrl-k` で `Ctrl-k` そのものを送信。Rex 既定の Cmd 系ショートカットも
+使えます。`rex keymap` で確認できます。
+
+アプリ設定として保存されるため、初回だけアプリ側で行う設定:
+
+1. superlogical.com から Rex for Mac をダウンロードし `/Applications` へ置き、Rex の中から `make switch` する。
+   切り替えで `ghostty` cask が外れ、`cleanup = "zap"` によりデータごと削除されます。
+2. Settings → Terminal → Typography: `Moralerspace Argon NF`、fallback に
+   `Hack Nerd Font Mono`, `Hiragino Kaku Gothic ProN`。
+3. Settings → Themes → Import Theme で `~/.config/rex/themes/akari-night` を読み込み、Dark Mode に選ぶ。
+4. Settings → Terminal → Keyboard → Option key: `Left sends Alt`。
+5. コマンドパレット（`Cmd+Shift+P`）→ **Install Rex for Agents**（または `rex skill setup`）。
+   Claude Code（`~/.claude`）と Codex（`~/.codex/hooks.json`）に Rex の skill と session hook を入れます。
+   Rex サーバー再起動後の Claude Code の再開はこの hook 経由です。
+6. スクリプトからペインを操作する（`rex do pane.split …`）場合はアプリ設定で Remote Control を有効にする。
+
 ### ホストごとの AI ツール方針
 
 Claude Code と Antigravity はホスト単位の typed opt-in です。
@@ -235,7 +273,7 @@ CLI と GUI cask を追加します。
 選択するには Claude Code も有効である必要があり、Nix assertion で検査します。
 
 これらの opt-in は、別手段でインストールしたアプリ、エディタ拡張、認証情報の撤去を保証しません。
-Goose CLI と `block-goose` cask、Herdr、Codex はこれらの flag と独立した共通宣言として維持されます。
+Goose CLI と `block-goose` cask、Codex はこれらの flag と独立した共通宣言として維持されます。Herdr は `dotfiles.terminal` に従います。
 plugin の登録時に稼働中の Herdr server を自動再起動することもありません。
 
 > **Homebrew cleanup はデータを削除する可能性があります。** 共通 Darwin 設定は
@@ -296,7 +334,7 @@ directory は保持されます。一度だけの seed で、以降の同期・�
 も file も作成しません。`seedSource` は明示的にレビューした非secret template に限ります。path 型の source は Nix が
 world-readable な store へコピーする可能性があります。
 
-read-only ownership preflight は Goose と Herdr の runtime config の両方について、古い
+read-only ownership preflight は Goose の runtime config（`ghostty-herdr` ホストでは Herdr の config も）について、古い
 Home Manager generation link や checkout（移動済みを含む）への旧 link を検出すると停止し、
 Home Manager cleanup による誤削除を防ぎます。checkout 以外でも同じパス末尾の link を安全側に
 拒否する場合があります。自動削除・移行はせず、所有権の移行は別途承認が必要です。

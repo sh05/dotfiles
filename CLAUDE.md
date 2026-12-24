@@ -35,6 +35,18 @@ Critical invariants enforced by `lib/mkdarwin.nix`:
 - There is no fallback default — a missing/wrong `user` surfaces immediately.
 - A Mac has a single nix-darwin system config. Each `make switch` overwrites the system with the most recently applied entry's `primaryUser`.
 
+### Rollout policy: shared defaults never change under other hosts
+
+This repo is also consumed by hosts that are **not** in `flake.nix`: a work Mac builds from a private wrapper flake (a separate `nix-config` repo) that calls `lib.mkDarwin` and overrides company-private settings. A `nix flake update dotfiles` there picks up whatever the shared modules here say. Therefore:
+
+- A change that replaces, removes or reconfigures a tool in a shared module (`nix/darwin`, `nix/home`, `nix/modules`, `lib/mkdarwin.nix`) must sit behind a typed option in `nix/modules/ai-tools.nix` (`options.dotfiles.*`) whose **default keeps the existing behaviour**. Opt in per host in `hosts/<name>/default.nix` — today that means `sh05MacminiM2` only.
+- Pass the option to Home Manager through `dotfilesPolicy` in `lib/mkdarwin.nix`, and gate packages, casks, `xdg.configFile`, `home.file`, activation scripts and zsh init on it. Keep the old implementation (files, derivations) in the repo while any host may still use it.
+- `checks.aarch64-darwin.shared-defaults` in `flake.nix` builds a host that sets nothing, so CI keeps covering the default path. Before merging, also compare that build with `origin/master`: the package set, casks, `.zshrc` and activation must be unchanged. `nix flake check` alone is not enough — it does not force evaluation of everything in the Home Manager config.
+- Never turn a shared default over (or drop the old path) without the user confirming that the work host is ready, since `homebrew.onActivation.cleanup = "zap"` deletes casks and their data there too.
+- Do not put anything about the work host or the private repo (names, hostnames, settings) in this public repo beyond this policy.
+
+Current host options: `dotfiles.terminal` (`"ghostty-herdr"` default, `"rex"` on `sh05MacminiM2`), `dotfiles.ai.*`, `dotfiles.goose.*`.
+
 When adding a new host, create `hosts/<name>/default.nix` and add a `mkDarwin` entry in `flake.nix`. Personal-only Mac App Store apps belong in `hosts/<name>/default.nix` (`homebrew.masApps`), NOT in `nix/darwin/default.nix` — this is how personal vs work hosts are separated.
 
 ### Module layout
@@ -119,7 +131,7 @@ The helper must NOT gate on `builtins.pathExists` (or otherwise read the checkou
 
 ### AI tools and Goose ownership
 
-`dotfiles.ai.claudeCode.enable` and `dotfiles.ai.antigravity.enable` are typed per-host Boolean opt-ins, both defaulting to `false`. The public personal host opts into both. Claude Code's CLI/status-line integration and Antigravity's CLI/GUI cask are gated by their respective options; the common Goose CLI/cask, Herdr, and Codex remain installed independently. These flags do not remove manually installed applications, editor extensions, or authentication state. A provider-specific Goose helper is generated only when selected via `dotfiles.goose.providerHelpers` (default `[]`); selecting `"claude-code"` while Claude Code is disabled is an asserted configuration error.
+`dotfiles.ai.claudeCode.enable` and `dotfiles.ai.antigravity.enable` are typed per-host Boolean opt-ins, both defaulting to `false`. The public personal host opts into both. Claude Code's CLI/status-line integration and Antigravity's CLI/GUI cask are gated by their respective options; the common Goose CLI/cask and Codex remain installed independently, and Herdr follows `dotfiles.terminal`. These flags do not remove manually installed applications, editor extensions, or authentication state. A provider-specific Goose helper is generated only when selected via `dotfiles.goose.providerHelpers` (default `[]`); selecting `"claude-code"` while Claude Code is disabled is an asserted configuration error.
 
 Goose uses `~/.config/goose/config.yaml` as mutable runtime configuration. Never symlink Goose runtime config, credentials/secrets, sessions, or other mutable state into this public checkout or the read-only Nix store. The existing public `config/goose/config.yaml` is a personal config, not a template. Typed policy:
 
@@ -127,7 +139,7 @@ Goose uses `~/.config/goose/config.yaml` as mutable runtime configuration. Never
 - `dotfiles.goose.seedSource`: `null` by default; required for `"seed"`. It must name a reviewed, non-secret template; Nix may copy the path into the world-readable store.
 - `dotfiles.goose.providerHelpers`: list defaulting to `[]`; only listed provider wrappers are generated.
 
-A read-only preflight checks both Goose and Herdr configs and fails closed on Home Manager generation symlinks or legacy links into a checkout, including relocated checkouts. The conservative path check can reject similarly named user links too. This protects data from Home Manager generation cleanup; stop for a separately approved one-shot ownership migration, never auto-remove or rewrite links. The check runs before Homebrew and Home Manager activation and again before HM writes, but direct `darwin-rebuild switch` can update the system profile before activation starts. Static Goose plugin/skill sources are pinned to the flake revision, and provider-neutral `ask-pane` remains in `config/zsh/60_agents.zsh`. Herdr's runtime config, logs, and state remain user-owned; the tracked Herdr TOML is an optional manual template. Plugin registration does not restart a running server.
+A read-only preflight checks the Goose config (and, on `ghostty-herdr` hosts, the Herdr config) and fails closed on Home Manager generation symlinks or legacy links into a checkout, including relocated checkouts. The conservative path check can reject similarly named user links too. This protects data from Home Manager generation cleanup; stop for a separately approved one-shot ownership migration, never auto-remove or rewrite links. The check runs before Homebrew and Home Manager activation and again before HM writes, but direct `darwin-rebuild switch` can update the system profile before activation starts. Static Goose plugin/skill sources are pinned to the flake revision, and provider-neutral `ask-pane` remains in `config/zsh/60_agents.zsh`. Herdr's runtime config, logs, and state remain user-owned; the tracked Herdr TOML is an optional manual template. Plugin registration does not restart a running server.
 
 Homebrew's shared `onActivation.cleanup = "zap"` may uninstall undeclared casks and remove their data when an opt-in is turned off. Until cask/data removal is separately approved, set cleanup to `none` on the host being applied (use `lib.mkForce "none"` against the shared setting) and review the effective cask/cleanup plan before applying. The feature flags do not guarantee removal of apps installed by other means, editor extensions, or authentication.
 
@@ -140,6 +152,7 @@ Akari Night is applied centrally via the [`cappyzawa/akari-theme`](https://githu
 Out of scope for the module (managed differently or not managed):
 
 - **herdr** is not supported by the module. Its Akari Night palette is hand-written in `config/herdr/config.toml` (`[theme] name = "terminal"` follows Ghostty's akari ANSI palette; `[theme.custom]` overrides UI tokens with values taken from the upstream `dist/` generated themes). This block is the reference implementation for a future herdr template PR to `cappyzawa/akari-theme`.
+- **Rex** (rex hosts) is not supported by the module and keeps its theme as an app setting. `akari.ghostty.enable` is off there, and `nix/home` links the upstream Ghostty palette file (`${inputs.akari-theme}/dist/ghostty/akari-night`) to `~/.config/rex/themes/akari-night` for a one-time Settings → Themes → Import Theme (`client.theme.import`). Re-import after an akari bump.
 - **Neovim** uses the `cappyzawa/akari-nvim` plugin loaded by lazy.nvim in `config/nvim/lua/plugins/ui.lua`.
 - **Helix / Zellij / Alacritty** are unused in this setup.
 - **VSCode / macOS Terminal / Slack / Chrome** are intentionally not centralised — install/import their Akari themes manually from the upstream repo if desired.
@@ -151,7 +164,19 @@ To bump to a newer Akari release: `nix flake update akari-theme` then `make swit
 - `~/.gitconfig.local` — `[user] name = ... / email = ...`. Included by `programs.git.includes`; activation works without it but commits will be unattributed.
 - `~/.zshrc.local` — sourced at the end of zsh init for machine-specific overrides.
 
-## Herdr (terminal multiplexer, replaced tmux)
+## Rex (terminal + multiplexer; `dotfiles.terminal = "rex"` hosts only)
+
+Currently only `sh05MacminiM2` opts in. Everything below applies to that host; every other host keeps Ghostty + Herdr (next section).
+
+- Rex.app (superlogical.com/rex) has **no Homebrew cask** (and the `ghostty` cask is dropped on rex hosts, which `zap` removes with its data — install Rex first and switch from inside Rex): it is installed by hand and self-updates (Sparkle). Do not add a cask or pin it in Nix. The `rex` CLI is the one bundled with the app's server: Rex sets `REX_BIN_DIR` in every terminal and zsh init re-prepends it to `PATH` (nix-darwin's `/etc/zshenv` rebuilds `PATH`). Never put `REX_BIN_DIR` in `home.sessionPath` — outside Rex it is empty. Rex's official Nix flake (`programs.rex`) was deliberately not used, so CLI and server versions cannot drift.
+- Config: `config/rex/init.lua` → `~/.config/rex/init.lua` (single-file out-of-store link). Lua; `rex config check` validates, `rex config reload` applies (no file watching), `rex keymap` lists bindings with their `init.lua:N` source. Load-time code cannot call session APIs — put them in `rex.action{ run = … }` or bound functions. Font, theme, Option-as-Alt, notifications are **app settings**, not init.lua (see README "Rex" for the one-time checklist). State lives in `~/Library/Application Support/rex`.
+- Prefix: `Ctrl-k` emulated with key sequences (`rex.bind("ctrl+k>KEY", …)`); `Ctrl-k Ctrl-k` sends a literal `Ctrl-k`. Splits `|` (`shift+\` on a US layout) / `-`; focus `h/j/k/l`; move `Shift-h/j/k/l`; zoom `z`; close `x`; tabs `c`/`n`/`p`/`Ctrl-]`/`1`-`9`; session switch `s`; copy mode `v` or `[` (vi keys built in: v/V/Ctrl-v, y, /, n); resize mode `r` then `h/j/k/l`, Escape leaves; `i` status-glance pane; `a` new tab running `goose session` in the current directory. Rex's own Cmd shortcuts (Cmd+D split, Cmd+T tab, Alt+Cmd+arrows) remain. `ctrl+[` is Escape and cancels a sequence, so it is not bound.
+- Sessions survive app restarts (the server keeps them) and server restarts (restored layout; programs resume per resume rules — Claude Code via the hook from `rex skill setup`/"Install Rex for Agents"; Goose has no rule and comes back as a shell in its directory).
+- Goose status: on rex hosts `~/.agents/plugins/sh05-goose` links `config/goose/plugins/sh05-goose` instead of the Herdr flavour (pinned to the flake revision); it writes OSC 7501 (`state=working|done|idle|clear:app=goose`) to `/dev/tty` when `REX_BLOCK` is set; Rex shows it on the tab. No-op elsewhere; never fails goose.
+- `ask-pane <block> <prompt>` (`config/zsh/60_agents.zsh` picks the Rex variant at runtime when `REX_BLOCK` is set, else the Herdr one): `rex send --submit`, waits while the target reports `working` via `rex block call program_status` (Goose reports through the plugin; an agent that never reports is read after 15s), then `rex capture`.
+- The `parallel-worktree-goose` / `parallel-worktree-codex` skills still describe Herdr commands (`HERDR_ENV` guard); they are not yet ported to Rex.
+
+## Herdr (terminal multiplexer, replaced tmux; default `dotfiles.terminal = "ghostty-herdr"`)
 
 - Installed as `herdr-pkg` from `lib/mkdarwin.nix` (prebuilt release, pinned); runtime config is user-owned at `~/.config/herdr/config.toml` and `config/herdr/config.toml` is an optional manual template.
 - Prefix: `Ctrl-k` (not the default `Ctrl-b`)

@@ -53,5 +53,15 @@
       # Allow external flakes (e.g. a private wrapper) to build their own
       # darwinConfigurations by calling mkDarwin with a custom hostModule.
       lib.mkDarwin = mkDarwin;
+
+      # A host that sets no dotfiles.* options, i.e. what a wrapper flake gets
+      # from the shared defaults. Every host in darwinConfigurations may opt
+      # into something (sh05MacminiM2 uses Rex), so without this CI would no
+      # longer build the default path. `nix flake check` builds it.
+      checks.aarch64-darwin.shared-defaults =
+        (mkDarwin "shared-defaults" {
+          user = "ci";
+          hostModule = { networking.hostName = "shared-defaults"; };
+        }).system;
     };
 }

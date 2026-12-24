@@ -224,6 +224,51 @@ Always pin a versioned tag. Upstream also publishes a `stable` tag whose assets
 are overwritten in place on each release — pinning a hash against that breaks
 later, with no commit to blame.
 
+### Rex (terminal + multiplexer, opt-in per host)
+
+`dotfiles.terminal` picks the terminal stack per host. The shared default is
+`"ghostty-herdr"` (Ghostty cask + Herdr), so hosts that build from this repo
+through a wrapper flake keep it unchanged; only `sh05MacminiM2` sets `"rex"`.
+New tool replacements follow the same rule: put them behind a host option
+whose default keeps the current behaviour, and opt in per host.
+
+On a rex host, [Rex](https://www.superlogical.com/rex/docs/what-is-rex) replaces the
+Ghostty + Herdr pair: a native app on libghostty whose server keeps sessions,
+tabs and panes alive across app restarts. It has no Homebrew cask, so it is the
+one GUI app installed by hand.
+
+What the repo manages:
+
+| Piece | Where |
+| --- | --- |
+| Key bindings, custom actions, resume rules | `config/rex/init.lua` → `~/.config/rex/init.lua` (out-of-store link; `rex config reload`) |
+| Akari Night palette for Import Theme | `~/.config/rex/themes/akari-night` (from the `akari-theme` input) |
+| `rex` CLI on `PATH` | `REX_BIN_DIR`, re-added in zsh init (nix-darwin rebuilds `PATH`) |
+| Goose tab status | `sh05-goose` Goose plugin hooks write OSC 7501 to the tty |
+
+Key bindings keep the Herdr/tmux prefix as key sequences: `Ctrl-k` then
+`|`/`-` split, `h/j/k/l` focus, `Shift-h/j/k/l` move, `z` zoom, `x` close,
+`c`/`n`/`p`/`1`-`9` tabs, `s` session switch, `v`/`[` copy mode (vi keys),
+`r` resize mode, `i` status glance, `a` new Goose tab, `Ctrl-k` a literal
+`Ctrl-k`. Rex's own Cmd-based shortcuts still work. Check with `rex keymap`.
+
+One-time setup, done in the app because Rex stores these as app settings:
+
+1. Download Rex for Mac from superlogical.com and move it to `/Applications`,
+   then run `make switch` from inside Rex: switching drops the `ghostty` cask,
+   which `cleanup = "zap"` removes together with its data.
+2. Settings → Terminal → Typography: `Moralerspace Argon NF`; fallback fonts
+   `Hack Nerd Font Mono`, `Hiragino Kaku Gothic ProN`.
+3. Settings → Themes → Import Theme: `~/.config/rex/themes/akari-night`, then
+   pick it for Dark Mode.
+4. Settings → Terminal → Keyboard → Option key: `Left sends Alt`.
+5. Command palette (`Cmd+Shift+P`) → **Install Rex for Agents** (or
+   `rex skill setup`): installs the Rex skill and session hook for Claude Code
+   (`~/.claude`) and Codex (`~/.codex/hooks.json`). Claude Code resumes after a
+   Rex server restart through that hook.
+6. To drive panes from scripts (`rex do pane.split …`), turn on Remote Control
+   in the app's settings.
+
 ### Host-level AI tool policy
 
 Claude Code and Antigravity are typed per-host opt-ins: `dotfiles.ai.claudeCode.enable`
@@ -239,8 +284,9 @@ wrappers. Selecting `"claude-code"` requires Claude Code to be enabled (a Nix
 assertion). This is host distribution policy, not a Goose YAML setting.
 
 These opt-ins do not promise to remove apps installed by other means, editor
-extensions, or authentication. The Goose CLI and `block-goose` cask, Herdr, and
-Codex remain common declarations regardless of these flags. Plugin registration
+extensions, or authentication. The Goose CLI and `block-goose` cask and
+Codex remain common declarations regardless of these flags; Herdr follows
+`dotfiles.terminal`. Plugin registration
 does not automatically restart an already-running Herdr server.
 
 > **Homebrew cleanup can remove data.** The shared Darwin configuration sets
@@ -307,8 +353,8 @@ uses no-clobber creation, so an existing file, symlink, or directory is preserve
 It is a one-time seed, not ongoing synchronization. In dry-run mode no directory
 or file is created. `seedSource` must be explicitly reviewed and non-secret: Nix can copy a path-typed source into its world-readable store.
 
-A read-only preflight checks both `~/.config/goose/config.yaml` and
-`~/.config/herdr/config.toml`. It fails closed on old Home Manager generation
+A read-only preflight checks `~/.config/goose/config.yaml` and, on
+`ghostty-herdr` hosts, `~/.config/herdr/config.toml`. It fails closed on old Home Manager generation
 links or legacy links into a checkout (including relocated checkouts), so
 Home Manager cleanup cannot silently remove them. Stop and arrange a separately
 approved one-time ownership migration; activation never removes or migrates

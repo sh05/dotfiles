@@ -233,6 +233,7 @@ nix-darwin.lib.darwinSystem {
             # Keep the public mkDarwin call contract and unrelated Darwin
             # configuration out of HM's special arguments.
             dotfilesPolicy = {
+              inherit (config.dotfiles) terminal;
               ai = {
                 claudeCode = {
                   inherit (config.dotfiles.ai.claudeCode) enable;

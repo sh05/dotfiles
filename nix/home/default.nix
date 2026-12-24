@@ -2,6 +2,7 @@
   pkgs,
   lib,
   config,
+  inputs,
   username,
   dotfilesRoot,
   gh-branch-pkg,
@@ -21,6 +22,10 @@ let
   # mkOutOfStoreSymlink never validates its target at build time, so this
   # also evaluates fine in CI where the checkout path doesn't exist.
   mutableConfigSource = path: config.lib.file.mkOutOfStoreSymlink "${dotfilesRoot}/config/${path}";
+
+  # Terminal stack chosen per host (dotfiles.terminal, default ghostty-herdr).
+  useRex = dotfilesPolicy.terminal == "rex";
+  useHerdr = dotfilesPolicy.terminal == "ghostty-herdr";
 
   providerHelperNames = dotfilesPolicy.goose.providerHelpers;
   providerHelperDefinitions = lib.concatMapStringsSep "\n" (name: {
@@ -62,8 +67,9 @@ let
   # Status helper scripts (migrated from the pre-Nix ~/.mySetting).
   # get_context / get_cwd_from_grandparent are referenced by name from
   # config/ccstatusline/settings.json; status-glance is bound to prefix+i
-  # in config/herdr/config.toml (herdr v1 has no status bar widgets, so the
-  # old tmux status-line scripts live on as an on-demand overlay pane).
+  # in config/herdr/config.toml and config/rex/init.lua (herdr v1 has no
+  # status bar widgets, so the old tmux status-line scripts live on as an
+  # on-demand overlay pane).
   statusScripts = rec {
     get-context = pkgs.writeShellScriptBin "get_context" ''
       echo "󱃾 $(${pkgs.yq-go}/bin/yq .current-context ~/.kube/config)"
@@ -232,13 +238,13 @@ in
       # against the cask's version.
       goose-pkg
 
-      # Terminal multiplexer (tmux replacement). Pinned in lib/mkdarwin.nix
-      # (nixpkgs lags; the sh05.goose plugin needs >= 0.9.2).
-      herdr-pkg
-
       # Secret CLI
       _1password-cli
     ]
+    # Terminal multiplexer (tmux replacement), ghostty-herdr hosts only.
+    # Pinned in lib/mkdarwin.nix (nixpkgs lags; the sh05.goose plugin needs
+    # >= 0.9.2). Rex hosts use the rex CLI bundled with Rex.app instead.
+    ++ lib.optionals useHerdr [ herdr-pkg ]
     # Independently opt in to Claude Code and Antigravity per host.
     ++ lib.optionals dotfilesPolicy.ai.claudeCode.enable [
       ccstatusline-pkg
@@ -311,9 +317,12 @@ in
   # gh-dash, ghostty, lazygit, starship, and zsh-syntax-highlighting.
   # herdr is NOT covered by the module — its akari-night palette is
   # hand-written in config/herdr/config.toml (candidate for an upstream PR).
+  # On rex hosts Ghostty is not installed, so its target is off; Rex keeps
+  # its theme as an app setting and gets the palette file linked below.
   akari = {
     enable = true;
     variant = "night";
+    ghostty.enable = !useRex;
   };
 
   # XDG config file symlinks
@@ -331,6 +340,15 @@ in
     "zsh/80_custom.zsh".source = mutableConfigSource "zsh/80_custom.zsh";
     # Herdr's writable config is user-owned too; never link it into Git or
     # the store. config/herdr/config.toml remains an optional manual template.
+  }
+  // lib.optionalAttrs useRex {
+    # Rex: link the single file, not ~/.config/rex — Rex reads only
+    # init.lua (and files it `require`s) there; its state lives in
+    # ~/Library/Application Support/rex.
+    "rex/init.lua".source = mutableConfigSource "rex/init.lua";
+    # Akari Night as a Ghostty palette file, which Rex's
+    # `client.theme.import` / Settings > Themes > Import Theme reads.
+    "rex/themes/akari-night".source = "${inputs.akari-theme}/dist/ghostty/akari-night";
   } // lib.optionalAttrs (providerHelperNames != [ ]) {
     "zsh/61_goose_provider_helpers.zsh".text = providerHelpersContent;
   };
@@ -343,14 +361,15 @@ in
     ../../.agents/skills/parallel-worktree-codex;
 
   # Goose static plugin source; user runtime config, auth, sessions and state
-  # are not linked into the store.
+  # are not linked into the store. Herdr flavour reports state through the
+  # herdr CLI; Rex flavour writes OSC 7501 to the tty.
   home.file.".agents/plugins/sh05-goose".source =
-    ../../config/herdr/plugins/sh05.goose;
+    if useRex then ../../config/goose/plugins/sh05-goose else ../../config/herdr/plugins/sh05.goose;
 
   # Register the locked static plugin source with Herdr. This does not put
   # Herdr's mutable config or state into the store, and never restarts its
   # running server if that server is too old for the plugin.
-  home.activation.herdrGoosePlugin = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+  home.activation.herdrGoosePlugin = lib.mkIf useHerdr (lib.hm.dag.entryAfter [ "linkGeneration" ] ''
     herdr_bin="${herdr-pkg}/bin/herdr"
     plugin_dir="${../../config/herdr/plugins/sh05.goose}"
     if [ -x "$herdr_bin" ] && [ -d "$plugin_dir" ]; then
@@ -362,7 +381,7 @@ in
           || warnEcho "herdr: failed to link $plugin_dir (run 'herdr plugin link' by hand)"
       fi
     fi
-  '';
+  '');
 
   # Goose runtime config is mutable and never copied back into Git. The
   # historical public config/goose/config.yaml is user-specific and not a
@@ -465,7 +484,7 @@ in
       };
 
       initContent = lib.mkMerge [
-        (lib.mkOrder 500 ''
+        (lib.mkOrder 500 (''
           # Word split characters
           export WORDCHARS='*?[]~&;!#$%^(){}<>'
 
@@ -475,6 +494,8 @@ in
           mkdir -p "$HOME/.zsh/Completions"
           fpath=("$HOME/.zsh/Completions" $fpath)
 
+''
+          + lib.optionalString useHerdr ''
           if command -v herdr &> /dev/null; then
             herdr_completion="$HOME/.zsh/Completions/_herdr"
             herdr_completion_tmp="$herdr_completion.tmp"
@@ -493,6 +514,17 @@ in
 
             unset herdr_bin herdr_completion herdr_completion_tmp
           fi
+''
+          + lib.optionalString useRex ''
+          # Rex puts the directory of its server's `rex` binary in REX_BIN_DIR
+          # and prepends it to PATH, but nix-darwin's /etc/zshenv rebuilds PATH
+          # afterwards, so put it back. Never via home.sessionPath: outside Rex
+          # the variable is empty and would add an empty PATH entry.
+          if [[ -n "''${REX_BIN_DIR:-}" ]]; then
+            export PATH="$REX_BIN_DIR:$PATH"
+          fi
+''
+          + ''
 
           # Source custom zsh configs
           for config_file in $XDG_CONFIG_HOME/zsh/*.zsh(N); do
@@ -510,12 +542,14 @@ in
           if command -v mise &> /dev/null; then
             eval "$(mise activate zsh)"
           fi
+''
+          + lib.optionalString useHerdr ''
 
           # Auto start herdr (HERDR_ENV=1 is set inside herdr panes)
           if command -v herdr &> /dev/null && [ -z "$HERDR_ENV" ] && [[ $TERM_PROGRAM != "vscode" ]]; then
             exec herdr
           fi
-        '')
+        ''))
       ];
     };
 
@@ -840,7 +874,7 @@ in
     # in nixpkgs), so we null the home-manager package and only generate the
     # config + theme files under $XDG_CONFIG_HOME/ghostty/.
     ghostty = {
-      enable = true;
+      enable = !useRex;
       package = null;
       settings = {
         macos-titlebar-style = "hidden";

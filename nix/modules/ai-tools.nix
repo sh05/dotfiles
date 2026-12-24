@@ -12,23 +12,41 @@ let
   home = config.home-manager.users.${username}.home.homeDirectory;
   gooseTarget = "${config.home-manager.users.${username}.xdg.configHome}/goose/config.yaml";
   herdrTarget = "${config.home-manager.users.${username}.xdg.configHome}/herdr/config.toml";
-  ownershipPreflight = pkgs.writeShellScript "dotfiles-ai-ownership-preflight" ''
+  ownershipPreflight = pkgs.writeShellScript "dotfiles-ai-ownership-preflight" (''
     set -e
     ${pkgs.python3}/bin/python3 ${../home/goose-config-activation.py} preflight \
       --home ${lib.escapeShellArg home} \
       --target ${lib.escapeShellArg gooseTarget} \
       --store-dir ${lib.escapeShellArg builtins.storeDir} \
       --legacy-source ${lib.escapeShellArg "${dotfilesRoot}/config/goose/config.yaml"}
+  '' + lib.optionalString (cfg.terminal == "ghostty-herdr") ''
     ${pkgs.python3}/bin/python3 ${../home/goose-config-activation.py} preflight \
       --home ${lib.escapeShellArg home} \
       --target ${lib.escapeShellArg herdrTarget} \
       --store-dir ${lib.escapeShellArg builtins.storeDir} \
       --legacy-source ${lib.escapeShellArg "${dotfilesRoot}/config/herdr/config.toml"} \
       --label herdr
-  '';
+  '');
 in
 {
   options.dotfiles = {
+    # Terminal stack. Shared default stays on the established Ghostty + Herdr
+    # setup: hosts outside this repo (wrapper flakes calling lib.mkDarwin)
+    # must not change behaviour on a `nix flake update dotfiles`. A host opts
+    # into Rex explicitly in hosts/<name>/default.nix.
+    terminal = mkOption {
+      type = types.enum [ "ghostty-herdr" "rex" ];
+      default = "ghostty-herdr";
+      description = ''
+        ghostty-herdr: Ghostty cask + Herdr multiplexer (auto-started from zsh)
+        and the Herdr flavour of the sh05-goose plugin.
+        rex: Rex.app (installed by hand, no cask) with config/rex/init.lua,
+        no Ghostty or Herdr, and the OSC 7501 flavour of the Goose plugin.
+        Switching to rex drops the ghostty cask, which cleanup = "zap" removes
+        together with its data.
+      '';
+    };
+
     ai = {
       claudeCode.enable = mkOption {
         type = types.bool;
