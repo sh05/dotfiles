@@ -13,7 +13,7 @@ if [[ -n "${REX_BLOCK:-}" ]] && has 'rex'; then
   # characters (`rex ls` lists them). Waits on the status the target reports
   # via OSC 7501 (goose >= 1.61 reports it itself); a target that never
   # reports is read after 15s.
-  #   exit 0: turn finished   1: timed out   3: agent is waiting on you
+  #   exit 0: turn finished   1: timed out or not sent   3: agent is waiting on you
   #   (approval / question) — the screen is printed in every case.
   #   ASK_PANE_LINES (default 200) limits how much of the screen is printed.
   ask-pane() {
@@ -23,8 +23,22 @@ if [[ -n "${REX_BLOCK:-}" ]] && has 'rex'; then
     fi
     local target="$1"
     shift
-    # --submit pastes and presses Enter as one input, so nothing interleaves.
-    print -rn -- "$*" | rex send --submit -b "$target" || return
+    # `rex send` types text verbatim: no paste framing, no Enter. Frame it as a
+    # bracketed paste when the target supports that, so newlines in the prompt
+    # don't submit it early; otherwise fold them into spaces.
+    # Failures return 1: rex's own "not found" status is 3, which here means
+    # "waiting on you".
+    local prompt="$*" modes
+    modes=$(rex block call -b "$target" modes) || return 1
+    if jq -e 'any(.modes[]?; .number == 2004 and .set)' <<< "$modes" > /dev/null; then
+      prompt=$'\e[200~'"$prompt"$'\e[201~'
+    else
+      prompt="${prompt//$'\n'/ }"
+    fi
+    print -rn -- "$prompt" | rex send -b "$target" || return 1
+    # Let a TUI finish handling the paste, or it may swallow the Enter.
+    sleep 0.3
+    rex send-key -b "$target" enter || return 1
 
     # Prints "blocked", "working" or nothing. Shape-agnostic: looks at every
     # record's `state`, wherever it sits in the reply.

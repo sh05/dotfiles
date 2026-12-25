@@ -268,6 +268,8 @@ Homebrew cask が無いため、手動で入れる唯一の GUI アプリです�
 1. superlogical.com から Rex for Mac をダウンロードして `/Applications` へ置き、Rex の中から `make switch` する。
    このホストは cleanup が `none` なので Ghostty はそのまま残ります。Rex に慣れたら
    `brew uninstall --cask ghostty` で手動で消してください。
+   その後、新しいタブで `rex config reload` を実行し（サーバーは `init.lua` のリンク前に起動しているため）、
+   最初のタブは閉じます。switch 前のシェルなので Herdr が動いたままのことがあり、Rex を開き直しても同じタブに再接続するだけです。
 2. Settings → Terminal → Typography: フォント `Moralerspace Argon NF`、サイズ 13（Ghostty の既定値）。
    Settings → Terminal → Advanced Font Settings → Fallback fonts に、この順で
    `Hack Nerd Font Mono`、`Hiragino Kaku Gothic ProN`。
