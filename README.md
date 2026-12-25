@@ -285,15 +285,19 @@ One-time setup, done in the app because Rex stores these as app settings:
    Then run `rex config reload` (the server started before `init.lua` was
    linked) from a new tab, and close the first one: its shell predates the
    switch, may still be running Herdr, and reopening Rex only reattaches to it.
-2. Settings → Terminal → Typography: font `Moralerspace Argon NF`, size 13
+2. Settings → Terminal → Typography: font `Moralerspace Argon`, size 13
    (Ghostty's default). Settings → Terminal → Advanced Font Settings →
    Fallback fonts, in this order: `Hack Nerd Font Mono`,
    `Hiragino Kaku Gothic ProN`.
 3. Theme: `rex do client.theme.import path=$HOME/.config/rex/themes/akari-night`
    (or Settings → Themes → Import Theme; `~/.config` is hidden in the file
-   picker, press `Cmd+Shift+.`). Pick akari-night for **both Light Mode and Dark
-   Mode** — macOS switches appearance automatically here, and Ghostty used
-   akari-night in both. Check that cursor and selection colours came across;
+   picker, press `Cmd+Shift+.`). Rex classes akari-night as a dark theme and
+   does not accept it as the Light Mode theme, so also pin the app to dark:
+   `rex do client.setting.interface.appearance.scheme value=dark` (`auto` follows
+   macOS again). That keeps akari-night on when macOS switches to light, as
+   Ghostty did, and makes Rex's own interface dark too. With several Rex apps
+   connected, add `-C <label>` (`rex client ls`) to these commands.
+   Check that cursor and selection colours came across;
    if not, set Settings → Terminal → Selection colours to the theme.
 4. Settings → Terminal → Keyboard → Option key: `Left sends Alt`.
 5. Settings → Notifications: turn on Terminal notifications (OSC 9/777, Ghostty's
