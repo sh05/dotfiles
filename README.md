@@ -276,6 +276,9 @@ One-time setup, done in the app because Rex stores these as app settings:
    then run `make switch` from inside Rex. Ghostty stays installed (cleanup is
    `none` on this host); remove it by hand with `brew uninstall --cask ghostty`
    once Rex is settled.
+   Then run `rex config reload` (the server started before `init.lua` was
+   linked) from a new tab, and close the first one: its shell predates the
+   switch, may still be running Herdr, and reopening Rex only reattaches to it.
 2. Settings → Terminal → Typography: font `Moralerspace Argon NF`, size 13
    (Ghostty's default). Settings → Terminal → Advanced Font Settings →
    Fallback fonts, in this order: `Hack Nerd Font Mono`,
