@@ -14,7 +14,8 @@ if [[ -n "${REX_BLOCK:-}" ]] && has 'rex'; then
   # via OSC 7501 (goose >= 1.61 reports it itself); a target that never
   # reports is read after 15s.
   #   exit 0: turn finished   1: timed out or not sent   3: agent is waiting on you
-  #   (approval / question) — the screen is printed in every case.
+  #   (approval / question)   4: the turn ended in an error (provider, model,
+  #   usage limit, ...). The screen is printed unless sending failed.
   #   ASK_PANE_LINES (default 200) limits how much of the screen is printed.
   ask-pane() {
     if (( $# < 2 )); then
@@ -40,13 +41,14 @@ if [[ -n "${REX_BLOCK:-}" ]] && has 'rex'; then
     sleep 0.3
     rex send-key -b "$target" enter || return 1
 
-    # Prints "blocked", "working" or nothing. Shape-agnostic: looks at every
+    # Prints "blocked", "working", "error" or nothing. Shape-agnostic: looks at every
     # record's `state`, wherever it sits in the reply.
     _ask_pane_state() {
       rex block call -b "$1" program_status 2>/dev/null | jq -r '
         [.. | objects | .state? | strings] as $s
         | if any($s[]; . == "blocked") then "blocked"
           elif any($s[]; . == "working") then "working"
+          elif any($s[]; . == "error") then "error"
           else empty end' 2>/dev/null
     }
 
@@ -63,6 +65,10 @@ if [[ -n "${REX_BLOCK:-}" ]] && has 'rex'; then
       elif (( seen_working )) || (( SECONDS - start >= 15 )); then
         # Finished, or the agent never reported: read what's there.
         rc=0
+        if [[ $state == error ]]; then
+          print -u2 "ask-pane: $target reported an error"
+          rc=4
+        fi
         break
       fi
       sleep 1

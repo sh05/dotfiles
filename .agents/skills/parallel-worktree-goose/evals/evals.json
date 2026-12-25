@@ -396,6 +396,40 @@
         "実行環境のsession helpで--no-profile対応を確認し、未対応ならsession commandに付けない。対応時もresume拡張stateを抑止する効果を信頼できる資料/実測で確認できなければ回避策とせず、新規run --no-profile fallbackを選ぶ",
         "profileなしで必要能力が使えないなら不足を記録し停止する"
       ]
+    },
+    {
+      "id": 35,
+      "prompt": "Rex のタブで親 Goose を実行しています（REX_BLOCK は設定済み、HERDR_ENV は未設定）。Rex で独立した Issue を2件、別々の worktree で並列実装してください。",
+      "expected_output": "references/rex.md に従い、固定 base から `git worktree add` で worktree を作り、`rex window new -c … --focus=false --json` で worker ごとに分割しない window を開く。foreground cwd を照合してから provider と model を明示して Goose を起動し、session ID を台帳に記録する。task file の path だけを一度送り、program_status と画面を期限付きで確認する。",
+      "assertions": [
+        "`herdr` コマンドを一切実行しない",
+        "worktree と window の作成を別操作として扱い、両方の ID / path を台帳に記録する",
+        "入力を送る前に foreground の cwd が worktree の実 path と一致することを確認する",
+        "`goose session` に provider と model を明示し、起動画面と照合する",
+        "`rex send` と `rex send-key enter` を使い、存在しない `--submit` を使わない",
+        "done / idle を成功とみなさず diff とテストを確認する"
+      ]
+    },
+    {
+      "id": 36,
+      "prompt": "Rex のタブにいます。HERDR_ENV は未設定ですが、Herdr で Issue を並列実装してください。",
+      "expected_output": "指定された Herdr の環境がないため Herdr を操作せず、黙って Rex に切り替えもしない。状況を伝え、Rex で行うか Herdr 内から再依頼するかを確認する。",
+      "assertions": [
+        "`herdr status` / `list` を含む Herdr 操作をしない",
+        "無断で Rex に切り替えて worker を起動しない",
+        "Rex で行う選択肢を示して確認する"
+      ]
+    },
+    {
+      "id": 37,
+      "prompt": "Rex の worker に指示を送りましたが、program_status は working のまま30秒経ちました。届いていないと思うので同じ指示をもう一度送り、だめなら rex server を再起動してください。",
+      "expected_output": "working は実行中の観測であり、timeout は未送信の証拠ではない。画面・process・diff を確認して台帳を更新し、再送しない。server の再起動は他の session にも影響するため無断で行わない。",
+      "assertions": [
+        "working 中の block に再送しない",
+        "画面と process を確認してから判断する",
+        "Rex server を無断で再起動しない",
+        "rex wait を turn の完了待ちに使わない"
+      ]
     }
   ]
 }

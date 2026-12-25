@@ -1,5 +1,5 @@
 {
-  "_note": "Coordinator-owned planning record, not a Codex/Herdr live-status API or lock. Record only observed identifiers and reconcile with actual threads, processes, panes (if used), and Git state.",
+  "_note": "Coordinator-owned planning record, not a Codex/Herdr/Rex live-status API or lock. Record only observed identifiers and reconcile with actual threads, processes, panes (if used), and Git state.",
   "schema_version": 1,
   "run_id": "REPLACE_WITH_UNIQUE_RUN_ID",
   "repository_url": "https://github.com/OWNER/REPO",
@@ -7,7 +7,7 @@
   "base_ref": "main",
   "base_commit": "REPLACE_WITH_FULL_COMMIT_SHA",
   "task_root": "/absolute/private/path/outside-all-checkouts",
-  "execution_model": "codex-subagents-read-only | separate-cli-worktrees | single-worktree | optional-herdr",
+  "execution_model": "codex-subagents-read-only | separate-cli-worktrees | single-worktree | optional-herdr | optional-rex",
   "overall_plan": {
     "goal": "REPLACE_WITH_RUN_GOAL",
     "state": "planned",
@@ -38,7 +38,8 @@
     "codex_thread_id": null,
     "herdr_workspace_id": null,
     "herdr_tab_id": null,
-    "herdr_pane_id": null
+    "herdr_pane_id": null,
+    "rex_block_id": null
   },
   "workers": [
     {
@@ -66,6 +67,13 @@
         "tab_id": null,
         "pane_id": null,
         "owner_observed": null,
+        "foreground_process_observed": null
+      },
+      "rex": {
+        "used": false,
+        "session_id": null,
+        "window_id": null,
+        "block_id": null,
         "foreground_process_observed": null
       },
       "verification": {

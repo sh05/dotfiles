@@ -1,5 +1,5 @@
 {
-  "_note": "Example coordinator-owned state, not a Goose or Herdr configuration. This file does not provide an automatic lock or live status. Record returned IDs and verify actual state before acting.",
+  "_note": "Example coordinator-owned state, not a Goose, Herdr, or Rex configuration. This file does not provide an automatic lock or live status. Record returned IDs and verify actual state before acting.",
   "schema_version": 3,
   "run_id": "REPLACE_WITH_UNIQUE_RUN_ID",
   "repository_url": "https://github.com/OWNER/REPO",
@@ -8,6 +8,7 @@
   "base_ref": "main",
   "base_commit": "REPLACE_WITH_FULL_COMMIT_SHA",
   "max_workers": 2,
+  "terminal_backend": "herdr | rex",
   "context_policy": {
     "usage_meter_available": false,
     "model_and_limit": null,
@@ -97,7 +98,8 @@
   "coordinator": {
     "workspace_id": null,
     "tab_id": null,
-    "pane_id": null
+    "pane_id": null,
+    "rex_block_id": null
   },
   "workers": [
     {
@@ -121,12 +123,18 @@
         "pane_id": null,
         "agent_name": null
       },
+      "rex": {
+        "session_id": null,
+        "window_id": null,
+        "block_id": null
+      },
       "created_by_this_run": {
         "worktree": false,
         "branch": false,
         "workspace": false,
         "tab": false,
-        "pane": false
+        "pane": false,
+        "rex_window": false
       },
       "attempts": [
         {
