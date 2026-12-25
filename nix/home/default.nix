@@ -360,11 +360,14 @@ in
   home.file.".agents/skills/parallel-worktree-codex".source =
     ../../.agents/skills/parallel-worktree-codex;
 
-  # Goose static plugin source; user runtime config, auth, sessions and state
-  # are not linked into the store. Herdr flavour reports state through the
-  # herdr CLI; Rex flavour writes OSC 7501 to the tty.
-  home.file.".agents/plugins/sh05-goose".source =
-    if useRex then ../../config/goose/plugins/sh05-goose else ../../config/herdr/plugins/sh05.goose;
+  # Goose static plugin source (Herdr hosts only); user runtime config, auth,
+  # sessions and state are not linked into the store. Rex hosts need no
+  # plugin: goose >= 1.61 reports its own status to the terminal via OSC 7501
+  # (working / blocked on approvals / done / error; GOOSE_CLI_PROGRAM_STATUS,
+  # on by default), which Rex shows on the tab.
+  home.file.".agents/plugins/sh05-goose" = lib.mkIf useHerdr {
+    source = ../../config/herdr/plugins/sh05.goose;
+  };
 
   # Register the locked static plugin source with Herdr. This does not put
   # Herdr's mutable config or state into the store, and never restarts its

@@ -1,4 +1,4 @@
-{ ... }:
+{ lib, ... }:
 {
   # Public personal host opts back into tools whose shared defaults are off.
   dotfiles.ai.claudeCode.enable = true;
@@ -7,9 +7,16 @@
 
   # Terminal: Rex instead of the shared default Ghostty + Herdr. Rex rollout is
   # limited to this host on purpose (see "Rollout policy" in CLAUDE.md).
-  # Switching drops the ghostty cask, which cleanup = "zap" removes with data:
-  # install Rex.app first and run `make switch` from inside Rex.
+  # Install Rex.app first and run `make switch` from inside Rex.
   dotfiles.terminal = "rex";
+
+  # Never let Homebrew cleanup uninstall undeclared casks (or zap their data)
+  # on this host. Switching to Rex undeclares the ghostty cask; with "none"
+  # Ghostty.app simply stays installed until removed by hand
+  # (`brew uninstall --cask ghostty`). Note this also stops cleanup of any
+  # other cask removed from the declarations — review `brew list --cask`
+  # against them now and then.
+  homebrew.onActivation.cleanup = lib.mkForce "none";
 
   # Host-specific configuration for sh05MacminiM2
   networking = {
