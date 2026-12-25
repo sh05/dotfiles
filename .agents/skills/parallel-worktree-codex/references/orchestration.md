@@ -58,6 +58,8 @@ A worktree is file isolation, not a security boundary. A process can access path
 5. Codex may itself have `/worktree` and subagent actions. Do not send commands to a pane running a different session, and do not launch duplicate workers because a state hook says idle or because a completion screen appeared.
 6. Codex status, Herdr status, process status, and Git changes are independent evidence. Verify the actual checkout and changes before reporting completion.
 
+For Rex instead of Herdr, see [rex.md](rex.md).
+
 ## Verification and cleanup
 
 - The parent checks `git status --short --branch`, `git diff --stat`, `git diff`, and `git ls-files --others --exclude-standard` in every worker checkout. Run exact repository tests and distinguish failed, skipped, and not-run checks.

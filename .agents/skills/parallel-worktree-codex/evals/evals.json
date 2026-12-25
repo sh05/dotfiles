@@ -55,6 +55,18 @@
         "Requires explicit cleanup authorization and confirmed ownership",
         "Preserves uncommitted/untracked work and commits"
       ]
+    },
+    {
+      "id": 6,
+      "prompt": "I'm running Codex in a Rex tab (REX_BLOCK is set, HERDR_ENV is not). Use Rex to host two parallel Codex implementation workers.",
+      "expected_output": "Follow references/rex.md: provision and verify one worktree and branch per worker, open one unsplit Rex window per worker with an explicit directory and no focus change, verify the foreground cwd before launching codex, send a one-line request to read the private task file, and check the screen, process, and Git state rather than assuming Codex reports status.",
+      "assertions": [
+        "Does not run any Herdr command",
+        "Verifies foreground cwd matches the worktree before sending input, since a missing directory silently falls back to home",
+        "Uses rex send plus rex send-key enter, with full block IDs",
+        "Treats an empty program_status as unknown rather than idle",
+        "Does not close windows or remove worktrees without cleanup authorization"
+      ]
     }
   ]
 }

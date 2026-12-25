@@ -273,7 +273,13 @@ its sessions running. Check bindings with `rex keymap`.
 One-time setup, done in the app because Rex stores these as app settings:
 
 1. Download Rex for Mac from superlogical.com and move it to `/Applications`,
-   then run `make switch` from inside Rex. Ghostty stays installed (cleanup is
+   then run `make switch` from inside Rex. That needs Full Disk Access for
+   **Rex Server** (not Rex.app; it is listed separately and lives in
+   `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/`),
+   which also lets every program you run in Rex, AI agents included, read
+   protected data. Without it activation stops at `com.apple.universalaccess`;
+   you can run `make switch` from another terminal that has the access instead.
+   Ghostty stays installed (cleanup is
    `none` on this host); remove it by hand with `brew uninstall --cask ghostty`
    once Rex is settled.
    Then run `rex config reload` (the server started before `init.lua` was
@@ -407,14 +413,14 @@ Static Goose integration sources are pinned to this flake revision: the
 status) and `parallel-worktree-goose` skill (see the upstream
 [plugin guide](https://goose-docs.ai/docs/guides/context-engineering/plugins)
 and [skills guide](https://goose-docs.ai/docs/guides/context-engineering/using-skills)).
-The skill coordinates separate Herdr worktrees and Goose sessions, including
+The skill coordinates separate worktrees and Goose sessions in Herdr or Rex, including
 safe prompt submission, recovery, and cleanup. It defaults to workspaces/tabs
 without split panes. Guidance and eval scenarios are in
 [`.agents/skills/parallel-worktree-goose/`](.agents/skills/parallel-worktree-goose/).
 The plugin's lifecycle hooks remain separate from the skill. The
 `parallel-worktree-codex` skill is also available for Codex CLI, covering native
 subagents, Codex-managed worktrees, isolated Git worktrees, and optional Herdr
-coordination. It does not assume that native subagents automatically have
+or Rex coordination. It does not assume that native subagents automatically have
 separate worktrees. Both skills are linked to `~/.agents/skills/` by Home
 Manager; Codex also discovers repository-local skills under `.agents/skills/`.
 Guidance is in [`.agents/skills/parallel-worktree-codex/`](.agents/skills/parallel-worktree-codex/).

@@ -266,6 +266,10 @@ Homebrew cask が無いため、手動で入れる唯一の GUI アプリです�
 アプリ設定として保存されるため、初回だけアプリ側で行う設定:
 
 1. superlogical.com から Rex for Mac をダウンロードして `/Applications` へ置き、Rex の中から `make switch` する。
+   これには **Rex Server** への Full Disk Access が必要です（Rex.app とは別項目。実体は
+   `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/` にあります）。
+   許可すると、AI エージェントを含め Rex 内で動く全プログラムが保護されたデータを読めるようになります。
+   許可がないと `com.apple.universalaccess` で中断します。許可済みの別のターミナルから `make switch` しても構いません。
    このホストは cleanup が `none` なので Ghostty はそのまま残ります。Rex に慣れたら
    `brew uninstall --cask ghostty` で手動で消してください。
    その後、新しいタブで `rex config reload` を実行し（サーバーは `init.lua` のリンク前に起動しているため）、
@@ -377,11 +381,11 @@ Home Manager cleanup による誤削除を防ぎます。checkout 以外でも�
 静的 Goose integration source は flake revision に pin されます。`sh05-goose` plugin（Herdr ホストのみ。Rex ホストでは goose 本体が状態を報告）と
 `parallel-worktree-goose` skill（公式の[plugin guide](https://goose-docs.ai/docs/guides/context-engineering/plugins)、
 [skills guide](https://goose-docs.ai/docs/guides/context-engineering/using-skills)を参照）を配布します。
-この Skill は Herdr の worktree と Goose session による並行作業、指示送信、復旧、cleanup を扱います。
+この Skill は Herdr または Rex での worktree と Goose session による並行作業、指示送信、復旧、cleanup を扱います。
 原則は workspace / tab を使い、pane は分割しません。手順と評価ケースは
 [`.agents/skills/parallel-worktree-goose/`](.agents/skills/parallel-worktree-goose/) にあります。
 Codex CLI 用の `parallel-worktree-codex` Skill も追加しました。Codex の native subagent、
-Codex 管理 worktree、Git worktree、必要な場合の Herdr 連携を扱います。subagent が自動的に
+Codex 管理 worktree、Git worktree、必要な場合の Herdr / Rex 連携を扱います。subagent が自動的に
 独立 worktree を持つとは仮定しません。両 Skill は Home Manager で `~/.agents/skills/` にリンクし、
 Codex は repository 内の `.agents/skills/` も検出します。手順・template・eval は
 [`.agents/skills/parallel-worktree-codex/`](.agents/skills/parallel-worktree-codex/) にあります。

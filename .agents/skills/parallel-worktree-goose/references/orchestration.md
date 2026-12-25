@@ -1,6 +1,6 @@
 # Herdr / Goose 並行作業の詳細
 
-[SKILL.md](../SKILL.md) の手順を補足する。親が計画・調整し、worker が割当範囲を実装する。
+[SKILL.md](../SKILL.md) の手順を補足する。コマンド例は Herdr 用で、Rex では [rex.md](rex.md) の操作に置き換える（計画・台帳・model・復旧・レビュー・cleanup の条件は共通）。親が計画・調整し、worker が割当範囲を実装する。
 
 ## 環境と機能
 
@@ -51,7 +51,7 @@ herdr worktree create \
 
 ## Goose 起動・指示送信
 
-専用 root pane の cwd・owner・foreground が一致し、shell の通常入力待ちであることを確認してから、help に沿って一意の名前と確認済み model を指定して Goose session を起動する。既定は `goose session --model gpt-6-luna --name <unique-name>`。user 明示 override があればそれを使う。provider/model の利用可否が確証できなければ、dispatch 前に `probe-<run>-<attempt>` のような名前で最小 safe probe を一度行い、ID/state/evidence を台帳へ記録する。実際の利用 model、provider、CLI flags を照合し、認証/UI・extension 初期化が非同期なら `pending/unknown` として待つ。送信結果不明やauth待ちでは同じprobe/taskを再送しない。明示エラー時は失敗attemptを記録して停止し、黙ってfallbackしない。task用sessionはprobe成功・必要能力確認の後に別途起動する。実環境 help で引数構文を再確認し、trust / permission UI を承認せず、`--trust-repository` を付けない。
+専用 root pane の cwd・owner・foreground が一致し、shell の通常入力待ちであることを確認してから、help に沿って一意の名前と確認済み model を指定して Goose session を起動する。既定は `goose session --model gpt-6-luna --name <unique-name>`。user 明示 override があればそれを使う。設定中の provider が model と合わないと最初の turn が失敗するため、help で確認した `--provider` で対応する provider も明示する。provider/model の利用可否が確証できなければ、dispatch 前に `probe-<run>-<attempt>` のような名前で最小 safe probe を一度行い、ID/state/evidence を台帳へ記録する。実際の利用 model、provider、CLI flags を照合し、認証/UI・extension 初期化が非同期なら `pending/unknown` として待つ。送信結果不明やauth待ちでは同じprobe/taskを再送しない。明示エラー時は失敗attemptを記録して停止し、黙ってfallbackしない。task用sessionはprobe成功・必要能力確認の後に別途起動する。実環境 help で引数構文を再確認し、trust / permission UI を承認せず、`--trust-repository` を付けない。
 
 起動後、hook が提供する pane の session ID または session 一覧・session 内表示を確認し、名前、worktree の実パス、pane、開始時刻と照合して、観測した実 ID を worktree / workspace / pane とともに親の台帳へ永続記録する。ID の取得・所有の照合ができなければ未知と記録して停止・相談する。名前や cwd だけで他 session を削除対象にしない。同じ worktree で handoff / fork により新 session を作ったときも、作成した全 session ID と所有を attempts に記録し、旧 session を上書きしない。
 

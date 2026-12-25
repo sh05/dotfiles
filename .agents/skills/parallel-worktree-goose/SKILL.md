@@ -1,16 +1,30 @@
 ---
 name: parallel-worktree-goose
 description: >-
-  Coordinate parallel tasks in isolated Git worktrees and Goose sessions using Herdr,
-  including planning, worker monitoring, progress reporting, and cleanup. Use only when
-  the user explicitly requests Herdr; Herdr operations require HERDR_ENV=1.
+  Coordinate parallel tasks in isolated Git worktrees and Goose sessions using Herdr or
+  Rex, including planning, worker monitoring, progress reporting, and cleanup. Use only
+  when the user explicitly requests Herdr or Rex; Herdr operations require HERDR_ENV=1,
+  Rex operations require REX_BLOCK.
 ---
 
 # parallel-worktree-goose
 
-Herdr が明示された並行開発で使う。親 Goose は計画・worker 調整・レビューを担い、Herdr の専用 pane で起動した独立した子 Goose session は割り当て範囲を実装する。依存・競合のある作業は直列化する。
+Herdr または Rex が明示された並行開発で使う。親 Goose は計画・worker 調整・レビューを担い、専用 pane で起動した独立した子 Goose session は割り当て範囲を実装する。依存・競合のある作業は直列化する。
 
-**内部 subagent 禁止:** 親・子とも Goose の `delegate` などの内部 subagent を起動・再開しない。調査も例外ではない。親が直接調査するか、許可された Herdr worktree の専用 Goose session に割り当てる。Herdr の独立した Goose session は内部 subagent ではない。
+**内部 subagent 禁止:** 親・子とも Goose の `delegate` などの内部 subagent を起動・再開しない。調査も例外ではない。親が直接調査するか、許可された worktree の専用 Goose session に割り当てる。Herdr / Rex の独立した Goose session は内部 subagent ではない。
+
+## Herdr と Rex の選択
+
+操作の前に環境変数だけを見て決める。選ばなかった側のコマンドは status / list も含めて実行しない。
+
+| 環境 | 使うもの |
+| --- | --- |
+| `HERDR_ENV=1` のみ | Herdr。以下の手順と [references/orchestration.md](references/orchestration.md) |
+| `REX_BLOCK` のみ | Rex。[references/rex.md](references/rex.md) を先に読み、以下の Herdr 操作をその対応に置き換える |
+| 両方 | 片方は継承された値の可能性がある。ユーザーが指定した方を使い、指定がなければ確認する |
+| どちらもなし | 操作せず、Herdr または Rex の中から再依頼するよう伝える |
+
+ユーザーが指定した方の環境がなければ、黙ってもう一方に替えず、その旨を伝えて確認する。
 
 ## 親の責務
 
@@ -21,7 +35,7 @@ Herdr が明示された並行開発で使う。親 Goose は計画・worker 調
 
 ## 子 session の model と context
 
-子 session の既定 model は `gpt-6-luna` とし、user の明示的 model override を優先する（親 session は変更しない）。実 help に沿って provider/model が不確かなときは名前付きの最小 safe probe を一度行い、成功はその時点で応答可能なことだけを確認した証拠として記録する。非対応・認証失敗なら停止し、別 model へ黙って切り替えない。非同期拡張/auth UI は `pending/unknown` とし、送信済みの可能性がある probe/task を再送せず、認証判断をユーザーに委ねる。拡張初期化が阻害する場合、旧 writer 停止と差分保存の確認後に、`goose run --help` で確認した構文によるresume/forkしない新しい名前付き `goose run --interactive --no-profile` と必要最小限のhelp確認済みbuiltinだけを使うfallbackを検討する。session helpにないflagをsession commandに付けない。既存 session への `--resume --no-profile` は、実helpでそのcommand対応を確認し、拡張stateの復元を実測できた場合だけ候補とする。復元抑制が未確認なら使わず、helpにflagがなければsession commandに付けない。task 要件は model 能力・限界に合わせる。手順は [references/orchestration.md](references/orchestration.md#model-context-and-handoff)。
+子 session の既定 model は `gpt-6-luna` とし、user の明示的 model override を優先する（親 session は変更しない）。model に対応する provider も確認し、help にあれば `--provider` で明示する（省略すると設定中の provider に送られる）。実 help に沿って provider/model が不確かなときは名前付きの最小 safe probe を一度行い、成功はその時点で応答可能なことだけを確認した証拠として記録する。非対応・認証失敗なら停止し、別 model へ黙って切り替えない。非同期拡張/auth UI は `pending/unknown` とし、送信済みの可能性がある probe/task を再送せず、認証判断をユーザーに委ねる。拡張初期化が阻害する場合、旧 writer 停止と差分保存の確認後に、`goose run --help` で確認した構文によるresume/forkしない新しい名前付き `goose run --interactive --no-profile` と必要最小限のhelp確認済みbuiltinだけを使うfallbackを検討する。session helpにないflagをsession commandに付けない。既存 session への `--resume --no-profile` は、実helpでそのcommand対応を確認し、拡張stateの復元を実測できた場合だけ候補とする。復元抑制が未確認なら使わず、helpにflagがなければsession commandに付けない。task 要件は model 能力・限界に合わせる。手順は [references/orchestration.md](references/orchestration.md#model-context-and-handoff)。
 
 開始前に task の依存・規模・検証量を見積もり、独立した成果だけを分ける。worktree はファイル、Goose session は会話 context の境界。Herdr の `idle` / `working` から context 使用量を推測せず、meter が確認できない場合は `unknown` とする。
 
@@ -29,10 +43,10 @@ Herdr が明示された並行開発で使う。親 Goose は計画・worker 調
 
 ## 実施
 
-1. `HERDR_ENV=1` を確認する。未設定なら Herdr の状態取得・操作をせず、Herdr 内から再依頼するよう伝える。
-2. 実行環境の `herdr` / `goose` help と status を確認する。構文や機能を推測せず、設定・認証・承認・server を無断変更しない。model / 拡張利用が不確かなら、明示的認証エラー等がない限り、help に沿った名前付き最小 safe probe を一度実施し、結果と attempt を台帳へ記録する。
+1. 上の表で Herdr / Rex を決める。`HERDR_ENV=1` でなければ Herdr の状態取得・操作をせず、`REX_BLOCK` がなければ Rex の操作をしない。
+2. 実行環境の `herdr`（Rex では `rex`）/ `goose` help と status を確認する。構文や機能を推測せず、設定・認証・承認・server を無断変更しない。model / 拡張利用が不確かなら、明示的認証エラー等がない限り、help に沿った名前付き最小 safe probe を一度実施し、結果と attempt を台帳へ記録する。
 3. repo 指示・Git 状態・依存・既存 worktree / pane の所有と差分を確認する。新規作成が許可された場合だけ、一意な branch と固定 base で worktree / workspace を作り、返却された専用 root pane で Goose session を起動する。実際の session ID を取得・照合して台帳に記録し、不明なら停止する。作成と起動は別操作であり、原子的ではない。失敗時も作成済み資源を記録して相談する。
 4. task file を全 checkout / Git metadata の外に置き、必要な情報、許可範囲、受け入れ条件、検証・停止条件だけを渡す。Issue 本文を shell / branch / path に展開しない。
-5. 状態待ちには `agent wait`、文字列待ちには `pane wait-output` を使う。既定の単回 timeout は15秒、最大30秒。timeout 後は実状態を確認・記録し、管理作業をせず timeout だけを繰り返さない。送信・稼働が不明なら再送や重複起動をしない。idle / done は成功の証拠ではない。
+5. 状態待ちには `agent wait`、文字列待ちには `pane wait-output` を使う（Rex では `program_status` と画面を期限付きで確認する）。既定の単回 timeout は15秒、最大30秒。timeout 後は実状態を確認・記録し、管理作業をせず timeout だけを繰り返さない。送信・稼働が不明なら再送や重複起動をしない。idle / done は成功の証拠ではない。
 
 既定は **1 独立 task = 1 worktree / workspace と専用 Goose session、分割しない tab**。cleanup は run の必須な追跡工程だが、削除や停止の許可を自動で意味しない。明確な一括cleanup依頼がworktree/session/processを包含する場合、同じ許可を各権限欄に記録し、不要な追加質問を避ける。差分を確認して保存/破棄を決める。破棄承認があっても`--force`は信頼できる資料/安全な実測で正確な挙動と対象範囲を確認できた場合だけ使用し、helpにflagがあるだけなら使わず相談する。詳細は [references/orchestration.md](references/orchestration.md#cleanup)。詳細な作成・送信・復旧・cleanup 手順は [references/orchestration.md](references/orchestration.md)。worker 指示と台帳の例は [templates/worker-task.md](templates/worker-task.md)、[templates/run-registry.json](templates/run-registry.json)。

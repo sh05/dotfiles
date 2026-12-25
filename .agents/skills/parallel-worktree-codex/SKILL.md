@@ -2,9 +2,9 @@
 name: parallel-worktree-codex
 description: >-
   Coordinate parallel Codex CLI tasks with isolated Git worktrees, using Codex's
-  native subagent and worktree features where appropriate and Herdr only as an
-  optional terminal multiplexer. Use for explicitly parallel or multi-worker
-  Codex CLI work, worktree isolation, or Codex+Herdr coordination; do not use
+  native subagent and worktree features where appropriate and Herdr or Rex only
+  as an optional terminal multiplexer. Use for explicitly parallel or multi-worker
+  Codex CLI work, worktree isolation, or Codex+Herdr/Rex coordination; do not use
   merely for a routine single-agent task.
 ---
 
@@ -13,6 +13,8 @@ description: >-
 Codex CLI is the coordinator by default; worker Codex sessions do the assigned implementation. Use Codex's built-in subagents for bounded investigation/review and its native worktree workflow for the coordinator's own checkout. **Do not assume a Codex subagent has its own Git worktree:** before parallel write work, verify that each writer really has a distinct worktree and branch. If that cannot be arranged and verified, parallelize read-only tasks only or work sequentially.
 
 Herdr is optional. Use it only when the user asks for Herdr or already wants its panes/workspaces used. Do not use Herdr to control Codex subagents; Codex owns those threads. Herdr may host separate Codex CLI processes in dedicated worktrees.
+
+Rex is an alternative host under the same conditions: use it only when requested or already in use, and follow [references/rex.md](references/rex.md) instead of the Herdr steps.
 
 ## Coordination rules
 
@@ -30,6 +32,11 @@ Herdr is optional. Use it only when the user asks for Herdr or already wants its
 - Confirm each pane's actual owner, cwd, foreground process, and expected Codex session before sending input. Do not automate trust, permission, approval, or authentication prompts. If pane ownership or input state is unclear, stop.
 - Herdr hook/status reporting is not the Codex worker registry and is not proof of task success. Codex thread status, Herdr pane status, process state, and Git state are separate observations.
 
+## Rex guard
+
+- Before any Rex command that acts on a session, require a non-empty `REX_BLOCK`; then follow [references/rex.md](references/rex.md). If it is not set, continue without Rex or ask the user to start Codex in a Rex tab.
+- If both `HERDR_ENV=1` and `REX_BLOCK` are set, one may be inherited. Use the one the user named, or ask. Do not silently substitute one for the other.
+
 ## Workflow
 
 1. **Plan and inspect**: Read applicable `AGENTS.md` instructions. Inspect `git status --short --branch`, `git worktree list --porcelain`, current HEAD, branch, and existing worktree changes before creating anything. Fix a full base SHA. Define task boundaries, dependencies, file/resource ownership, acceptance checks, and who may commit/push/create PRs. Do not overwrite, reset, stash, clean, or reuse another task's dirty worktree.
@@ -45,7 +52,7 @@ Herdr is optional. Use it only when the user asks for Herdr or already wants its
 
 The coordinator registry is a planning aid, not a lock or a live source of truth. On restart, reconcile it with actual Codex thread/process, Herdr pane (if used), and Git/worktree state before resuming; never duplicate a worker whose state is live or unknown.
 
-See [references/orchestration.md](references/orchestration.md) for CLI/Herdr distinctions and [templates/worker-task.md](templates/worker-task.md) for a private worker instruction template.
+See [references/orchestration.md](references/orchestration.md) for CLI/Herdr distinctions, [references/rex.md](references/rex.md) for Rex, and [templates/worker-task.md](templates/worker-task.md) for a private worker instruction template.
 
 ## Official references
 
