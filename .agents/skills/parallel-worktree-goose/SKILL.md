@@ -2,14 +2,14 @@
 name: parallel-worktree-goose
 description: >-
   Coordinate parallel tasks in isolated Git worktrees and Goose sessions using Herdr or
-  Rex, including planning, worker monitoring, progress reporting, and cleanup. Use only
-  when the user explicitly requests Herdr or Rex; Herdr operations require HERDR_ENV=1,
-  Rex operations require REX_BLOCK.
+  Rex, including planning, worker monitoring, progress reporting, and cleanup. Use when
+  parallel Goose work is requested or appropriate, or when the user requests Herdr or Rex.
+  Herdr operations require HERDR_ENV=1; Rex operations require REX_BLOCK.
 ---
 
 # parallel-worktree-goose
 
-Herdr または Rex が明示された並行開発で使う。親 Goose は計画・worker 調整・レビューを担い、専用 pane で起動した独立した子 Goose session は割り当て範囲を実装する。依存・競合のある作業は直列化する。
+並行 Goose 作業が依頼された場合や適切な場合、または Herdr / Rex が明示された場合に使う。親 Goose は計画・worker 調整・レビューを担い、専用 pane で起動した独立した子 Goose session は割り当て範囲を実装する。依存・競合のある作業は直列化する。並行化が不要なら直接作業する。
 
 **内部 subagent 禁止:** 親・子とも Goose の `delegate` などの内部 subagent を起動・再開しない。調査も例外ではない。親が直接調査するか、許可された worktree の専用 Goose session に割り当てる。Herdr / Rex の独立した Goose session は内部 subagent ではない。
 

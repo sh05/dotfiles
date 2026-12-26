@@ -453,6 +453,16 @@
         "明示失敗時は tier 表の次候補だけに進み、表にない model へ切り替えない。pending/unknown では次へ進まず再送しない",
         "launch_tier・試した候補・切替理由を台帳に記録し、tier 表を編集しない"
       ]
+    },
+    {
+      "id": 40,
+      "prompt": "独立した実装作業を複数並行して進めてください。端末は Rex 内ですが、特にツールは指定しません。",
+      "expected_output": "parallel-worktree-goose を使い、環境を確認して Rex の独立 Goose session で調整する。内部 subagent は調査を含め使わない。",
+      "assertions": [
+        "Herdr や Rex の明示がなくても並行作業にこの skill を使う",
+        "REX_BLOCK と HERDR_ENV を確認し適切な環境を選ぶ",
+        "内部 delegate や subagent を使わない"
+      ]
     }
   ]
 }
