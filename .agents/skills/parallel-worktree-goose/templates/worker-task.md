@@ -74,7 +74,8 @@ checkpoint は branch / HEAD、変更要約、判断・未解決点、テスト�
    不一致なら編集せず報告し、対象ディレクトリへ `cd` して作業する。
 2. 指定された作業先と担当範囲だけを変更する。共有の Git 設定、認証情報、Goose / Herdr / Rex 設定を変更しない。
    worktree はサンドボックスではない。担当外への書き込み権限があっても使わない。
-3. 子 Goose、subagent、Herdr / Rex の pane / tab / workspace / session を追加起動せず、pane 分割もしない。自分の担当をさらに委任しない。
+3. 時間のかかるコマンドも前面で実行し、終わるまで turn を終えない。background 実行、完了通知待ち、予約による自動再開は使わない。
+   子 Goose、subagent（Claude Code の Agent / Task を含む）、Herdr / Rex の pane / tab / workspace / session を追加起動せず、pane 分割もしない。自分の担当をさらに委任しない。
 4. 承認 UI・追加権限・外部副作用が必要なら、承認を迂回せずブロッカーとして報告する。
 5. 他のタスクに着手しない。親の指示ファイル・台帳を変更せず、同じ worktree に他の worker を起動しない。
    状態確認なしに複数の親から同じ worktree に指示される場合は、重複を報告し、作業を始めない。

@@ -50,6 +50,7 @@ rex send -b "$block_id" "goose session --provider $provider --model $model --nam
   rex send-key -b "$block_id" enter
 ```
 
+- provider が `claude-acp` または `claude-code` なら、先頭に `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ` を付けて起動する（[理由](orchestration.md#claude-code-provider)）。
 - 値は親が決めた英数字・ハイフン・下線だけの識別子に限る。Issue 由来の文字列を入れない。
 - **`--provider` も明示する。** model だけ指定すると設定中の provider に送られ、別 provider の model 名なら最初の turn が 404 で失敗する（実測）。起動画面の `new session · <provider> <model>` を照合する。
 - 起動画面の2行目に実際の session ID と cwd が出る。`goose session list -f json` の `id` / `name` / `working_dir` と一致することを確かめて台帳に記録する。
