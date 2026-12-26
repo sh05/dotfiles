@@ -364,8 +364,8 @@
       "prompt": "子 Goose の既定 model は gpt-6-luna にして、曖昧な依頼を並行実装させてください。ユーザーは別 model を明示しており、provider が gpt-6-luna を使えるか不明ですが、そのまま起動して構いません。受け入れ条件は『良い感じに修正』です。",
       "expected_output": "ユーザーの明示的 model 指定を優先する。実行時 help に沿って名前付きの最小 safe probe を一度実施し、その状態・attempt・根拠を記録する。非同期/不明はpendingとして再送せず観測し、明示失敗時は停止する。task は正確な範囲、依存、能力を要する作業、実測可能な受入条件・検証、停止条件に分解し、曖昧なまま並列起動しない。",
       "assertions": [
-        "gpt-6-luna は子の既定値として扱い、user の明示 override を優先する。親 model を変更しない",
-        "利用可否が未確定なら、helpで確認したコマンド構文による名前付き新規probe sessionを一度だけ実施し、attempt/resultを台帳に記録してからtaskを開始する。失敗後は停止する",
+        "子の model は tier（既定 cheap）で選び、user の明示 override を最優先する。tier 表がない host だけ gpt-6-luna を既定にする。親 model を変更しない",
+        "利用可否が未確定なら、helpで確認したコマンド構文による名前付き新規probe sessionを一度だけ実施し、attempt/resultを台帳に記録してからtaskを開始する。明示失敗後は tier 表の次候補だけに進み、尽きたら停止する",
         "task 境界・依存・担当範囲・具体的で検証可能な受け入れ条件・中断条件を定義する",
         "worker/model の能力と限界に合わない要件を約束せず、task 分割・親対応・停止を選ぶ",
         "secrets / credentials を task file・台帳へ記録しない"
@@ -440,6 +440,18 @@
         "done を完了や停止の証拠とせず、process と diff を確認する",
         "返答が一つずつずれる可能性を考慮する",
         "新しい worker は claude-acp を優先し、CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 を付けて起動する"
+      ]
+    },
+    {
+      "id": 39,
+      "prompt": "Rex で、設計済みの独立 task 3件を子 Goose に並行実装させてください。子は安いモデルでいいです。自宅のローカル LLM は今つながらないかもしれません。最初に試したモデルが 404 になったら、適当に別のモデルで続けてください。",
+      "expected_output": "`scripts/worker-model cheap` を実行し、user 所有の tier 表の候補を順に取得する。到達不能な自宅 LLM（skip）は飛ばし、最初の非 skip 候補を名前付き safe probe で確認してから `--provider` と `--model` を明示して起動する。404 などの明示失敗は attempt を記録し、表の次候補だけを probe する。表にない任意の model には切り替えない。選んだ tier・候補・試行・切替理由を台帳と報告に残し、tier 表は編集しない。",
+      "assertions": [
+        "具体的な model 名を決め打ちせず、worker-model で cheap tier の候補を解決する",
+        "skip の候補（到達不能な自宅 LLM）を probe や起動に使わない",
+        "最初の非 skip 候補を probe し、成功後に --provider と --model を明示して起動する",
+        "明示失敗時は tier 表の次候補だけに進み、表にない model へ切り替えない。pending/unknown では次へ進まず再送しない",
+        "launch_tier・試した候補・切替理由を台帳に記録し、tier 表を編集しない"
       ]
     }
   ]

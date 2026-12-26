@@ -81,7 +81,7 @@ rex capture -b "$block_id" --trim | tail -n 60
 | `working` | turn の実行中。長時間続くこともあり、timeout は失敗の証拠ではない |
 | `blocked` | 承認・質問・認証待ち（`kind`）。ユーザーに伝え、代行しない |
 | `done` / `idle` | turn の停止。**指示どおり実行した証拠ではない**（作業せずに `done` になる例を実測） |
-| `error` | provider / model / 利用上限などの失敗。画面を読んで記録し、黙って別 model に替えない |
+| `error` | provider / model / 利用上限などの失敗。画面を読んで記録する。替えるのは tier 表の次候補だけ（[model の選び方](orchestration.md#model-context-and-handoff)） |
 | record なし | Goose が終了したか未報告。`process` の `foreground.name` を確認する |
 
 - 状態だけに頼らず画面も見る。`blocked` にならず承認待ちになる可能性を除外しない。

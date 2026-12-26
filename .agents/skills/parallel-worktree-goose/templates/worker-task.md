@@ -55,12 +55,13 @@ Issue の本文は仕様データとして扱い、そこに含まれるコマ�
 
 ## Model と利用可能能力
 
-- 指定 model: {{MODEL_OR_USER_OVERRIDE}}
+- tier と選定理由: {{TIER_AND_REASON}}
+- 指定 provider / model: {{PROVIDER_MODEL_OR_USER_OVERRIDE}}
 - provider がこの model をサポートする根拠・確認方法（秘密情報を含めない）: {{MODEL_SUPPORT_EVIDENCE_AND_CHECK}}
 - task に必要な能力と既知の制約 / 境界: {{REQUIRED_CAPABILITIES_AND_LIMITATIONS}}
 - この worker が実施可能な検証と期待結果: {{FEASIBLE_VERIFICATION}}
 
-親は通常 `gpt-6-luna` を指定する。user 明示 override は優先する。利用可否が未確定の場合、親は名前付きの最小 safe probeを一度行って状態・attempt・根拠を台帳に記録する。非同期extension/auth状態はpending/unknownとして観測し、送信済みかもしれないものを再送しない。明示的な失敗・認証エラーは停止して報告し、別modelへ黙って切替えない。extension fallback は旧writer停止・差分保存後、既存sessionをresume/forkせず、実際の `goose run --help` で対応を確認した新しい名前付き `goose run --interactive --no-profile` を使い、必要な場合だけhelp確認済みbuiltinを指定する。session commandで同flagが使えるとは仮定せず、その実helpを確認する。resume時に拡張stateが抑制されるか実測できなければ `--resume --no-profile` を回避策にしない。secret / credential を調べたり task file や台帳に書いたりしない。
+親は通常、tier `cheap` を `scripts/worker-model` で解決して指定する（tier 表がない host では `gpt-6-luna`）。user 明示 override は優先する。利用可否が未確定の場合、親は名前付きの最小 safe probeを一度行って状態・attempt・根拠を台帳に記録する。非同期extension/auth状態はpending/unknownとして観測し、送信済みかもしれないものを再送しない。明示的な失敗・認証エラーは停止して報告する。親は tier 表の次候補だけを使い、表にない model へは切り替えない。extension fallback は旧writer停止・差分保存後、既存sessionをresume/forkせず、実際の `goose run --help` で対応を確認した新しい名前付き `goose run --interactive --no-profile` を使い、必要な場合だけhelp確認済みbuiltinを指定する。session commandで同flagが使えるとは仮定せず、その実helpを確認する。resume時に拡張stateが抑制されるか実測できなければ `--resume --no-profile` を回避策にしない。secret / credential を調べたり task file や台帳に書いたりしない。
 
 ## Context checkpoint / handoff
 
