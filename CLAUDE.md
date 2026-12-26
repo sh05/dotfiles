@@ -2,6 +2,10 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Cross-repository operations
+
+Consult the private common operations source of truth (`docs/github-management.md`) before cross-repository work; ask the owner for its location and access if needed. If it cannot be accessed, report that and do not assume its contents. Do not disclose private repository names or URLs in this public repository. Existing safety rules remain in force.
+
 ## Repository Overview
 
 macOS (Apple Silicon, `aarch64-darwin`) development environment managed with Nix Flakes + nix-darwin + home-manager.
