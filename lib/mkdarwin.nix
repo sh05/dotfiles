@@ -195,6 +195,55 @@ let
     };
   };
 
+  # claude-agent-acp — ACP adapter behind goose's `claude-acp` provider.
+  # Installed only where dotfiles.goose.providerHelpers lists "claude-acp".
+  #
+  # Why not pkgs.claude-agent-acp: our locked nixpkgs has 0.107.0 wrapped around
+  # its own claude-code, and the model list comes from that binary: `opus` is
+  # Opus 5.5 there and 5.6 here. The release zip holds the adapter and the
+  # matching `claude`, which the adapter looks up next to itself. Keep that
+  # `claude` out of bin/ (it would collide with pkgs.claude-code), and do not
+  # strip or re-sign either binary.
+  #
+  # To update:
+  #   v=0.119.2
+  #   nix store prefetch-file --json \
+  #     "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v$v/claude-agent-acp-darwin-arm64.zip" \
+  #     | jq -r .hash
+  #
+  # Takes the system's pkgs: the bundled claude is unfree, and allowUnfree
+  # (nix/modules/shared.nix) does not apply to the plain `pkgs` above.
+  mkClaudeAgentAcp = pkgs: pkgs.stdenvNoCC.mkDerivation rec {
+    pname = "claude-agent-acp";
+    version = "0.119.2";
+    src = pkgs.fetchurl {
+      url = "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v${version}/claude-agent-acp-darwin-arm64.zip";
+      hash = "sha256-ChdWbeBm5mhF8yhRasmqC7mDHJq8MjLv34diNZ1O8pQ=";
+    };
+    nativeBuildInputs = [ pkgs.unzip ];
+    dontConfigure = true;
+    dontBuild = true;
+    dontFixup = true;
+    unpackPhase = ''
+      unzip -q $src
+    '';
+    installPhase = ''
+      runHook preInstall
+      install -Dm755 -t $out/libexec/claude-agent-acp claude-agent-acp claude
+      mkdir -p $out/bin
+      ln -s $out/libexec/claude-agent-acp/claude-agent-acp $out/bin/claude-agent-acp
+      runHook postInstall
+    '';
+    meta = {
+      description = "ACP adapter for Claude Code (prebuilt upstream release)";
+      homepage = "https://github.com/agentclientprotocol/claude-agent-acp";
+      # The adapter is Apache-2.0; the bundled claude binary is proprietary.
+      license = with pkgs.lib.licenses; [ asl20 unfree ];
+      mainProgram = "claude-agent-acp";
+      platforms = [ "aarch64-darwin" ];
+    };
+  };
+
   specialArgs = {
     inherit inputs;
     configName = name;
@@ -213,7 +262,7 @@ nix-darwin.lib.darwinSystem {
     ../nix/modules/shared.nix
     home-manager.darwinModules.home-manager
     (
-      { config, ... }:
+      { config, pkgs, ... }:
       {
         home-manager = {
           useGlobalPkgs = true;
@@ -228,6 +277,7 @@ nix-darwin.lib.darwinSystem {
               herdr-pkg
               clusterctl-pkg
               ;
+            claude-agent-acp-pkg = mkClaudeAgentAcp pkgs;
 
             # Bridge only the public typed AI/Goose policy into Home Manager.
             # Keep the public mkDarwin call contract and unrelated Darwin
@@ -243,7 +293,12 @@ nix-darwin.lib.darwinSystem {
                 };
               };
               goose = {
-                inherit (config.dotfiles.goose) configMode providerHelpers seedSource;
+                inherit (config.dotfiles.goose)
+                  claudeCodeForeground
+                  configMode
+                  providerHelpers
+                  seedSource
+                  ;
               };
             };
           };

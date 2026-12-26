@@ -325,8 +325,10 @@ Antigravity adds its CLI and GUI cask.
 `dotfiles.goose.configMode` is `"unmanaged"` by default and accepts `"unmanaged"`
 or `"seed"`. `dotfiles.goose.providerHelpers` is a Nix-only selection list,
 defaulting to `[]`; it generates only the selected provider-specific shell
-wrappers. Selecting `"claude-code"` requires Claude Code to be enabled (a Nix
-assertion). This is host distribution policy, not a Goose YAML setting.
+wrappers. `"claude-acp"` and `"claude-code"` (deprecated by Goose) both define
+`g-claude`, so select at most one; either requires Claude Code to be enabled
+(Nix assertions). `"claude-acp"` also installs the pinned `claude-agent-acp`
+adapter and defaults to its `opus` model alias; override with `G_CLAUDE_MODEL`. This is host distribution policy, not a Goose YAML setting.
 
 These opt-ins do not promise to remove apps installed by other means, editor
 extensions, or authentication. The Goose CLI and `block-goose` cask and
@@ -390,6 +392,7 @@ The typed Nix policy for Goose config is:
 |--------|---------|---------|
 | `dotfiles.goose.configMode` | `"unmanaged"` | `"unmanaged"` or `"seed"` |
 | `dotfiles.goose.providerHelpers` | `[]` | Selected provider-specific shell helpers; generate only selected helpers |
+| `dotfiles.goose.claudeCodeForeground` | `false` | zsh `goose` wrapper that disables Claude Code background tasks, whose late replies Goose delays or drops |
 | `dotfiles.goose.seedSource` | `null` | A reviewed, non-secret template path; required for `"seed"` |
 
 `unmanaged` does not modify the runtime config. `seed` copies `seedSource` only
@@ -430,7 +433,7 @@ Manager; Codex also discovers repository-local skills under `.agents/skills/`.
 Guidance is in [`.agents/skills/parallel-worktree-codex/`](.agents/skills/parallel-worktree-codex/).
 The provider-neutral `ask-pane` helper is source-controlled in
 `config/zsh/60_agents.zsh`; provider-specific wrappers are generated only when
-selected in `dotfiles.goose.providerHelpers`. The `"claude-code"` wrapper requires
+selected in `dotfiles.goose.providerHelpers`. The `"claude-acp"` and `"claude-code"` wrappers require
 `dotfiles.ai.claudeCode.enable`; an assertion rejects the inconsistent policy.
 Herdr's `~/.config/herdr/config.toml` is also user-owned: it is not linked,
 seeded, or synchronized by Nix. The tracked `config/herdr/config.toml` is an

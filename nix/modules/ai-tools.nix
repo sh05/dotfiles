@@ -72,11 +72,25 @@ in
       };
 
       providerHelpers = mkOption {
-        type = types.listOf (types.enum [ "claude-code" "chatgpt_codex" ]);
+        type = types.listOf (types.enum [ "claude-acp" "claude-code" "chatgpt_codex" ]);
         default = [ ];
         description = ''
           Goose provider-specific shell helpers to generate. This is a Nix
-          distribution policy, not a Goose configuration field.
+          distribution policy, not a Goose configuration field. claude-acp and
+          claude-code (deprecated by Goose) both define g-claude, so select at
+          most one; claude-acp also installs the claude-agent-acp adapter.
+        '';
+      };
+
+      claudeCodeForeground = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Define a zsh wrapper that starts goose with
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1, so Claude Code under the
+          claude-acp and claude-code providers finishes its work inside the
+          turn. Goose shows Claude Code's output only while a prompt is in
+          flight; turns it starts by itself are delayed or lost.
         '';
       };
 
@@ -108,11 +122,21 @@ in
       message = "dotfiles.goose.seedSource is required when dotfiles.goose.configMode = \"seed\".";
     }
     {
-      assertion = !(builtins.elem "claude-code" cfg.goose.providerHelpers) || cfg.ai.claudeCode.enable;
+      assertion =
+        !(builtins.any (name: builtins.elem name cfg.goose.providerHelpers) [ "claude-acp" "claude-code" ])
+        || cfg.ai.claudeCode.enable;
       message = ''
-        dotfiles.goose.providerHelpers includes "claude-code", but
-        dotfiles.ai.claudeCode.enable is false. Enable Claude Code explicitly
-        or remove the Claude Code Goose helper.
+        dotfiles.goose.providerHelpers includes "claude-acp" or "claude-code",
+        but dotfiles.ai.claudeCode.enable is false. Enable Claude Code
+        explicitly or remove the Claude Code Goose helper.
+      '';
+    }
+    {
+      assertion =
+        !(builtins.all (name: builtins.elem name cfg.goose.providerHelpers) [ "claude-acp" "claude-code" ]);
+      message = ''
+        dotfiles.goose.providerHelpers includes both "claude-acp" and
+        "claude-code", which define the same g-claude helper. Select one.
       '';
     }
   ];

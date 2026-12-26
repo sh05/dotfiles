@@ -13,6 +13,8 @@ Herdr または Rex が明示された並行開発で使う。親 Goose は計�
 
 **内部 subagent 禁止:** 親・子とも Goose の `delegate` などの内部 subagent を起動・再開しない。調査も例外ではない。親が直接調査するか、許可された worktree の専用 Goose session に割り当てる。Herdr / Rex の独立した Goose session は内部 subagent ではない。
 
+**Claude Code を使う provider（`claude-acp`、非推奨の `claude-code`）:** `claude-acp` を優先する。どちらでも Claude Code 自身の subagent（Agent / Task）、background 実行、完了通知や予約による自動再開も使わない。Goose は turn 中の Claude Code の出力しか表示しないため、turn 終了後の返答は遅れるか失われ、`done` でも作業が続いていることがある。親は「完了したら知らせます」と turn を終えず、期限付きの前面コマンドで確認する。詳細は [references/orchestration.md](references/orchestration.md#claude-code-provider)。
+
 ## Herdr と Rex の選択
 
 操作の前に環境変数だけを見て決める。選ばなかった側のコマンドは status / list も含めて実行しない。

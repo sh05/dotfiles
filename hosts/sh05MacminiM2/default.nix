@@ -3,7 +3,8 @@
   # Public personal host opts back into tools whose shared defaults are off.
   dotfiles.ai.claudeCode.enable = true;
   dotfiles.ai.antigravity.enable = true;
-  dotfiles.goose.providerHelpers = [ "claude-code" "chatgpt_codex" ];
+  dotfiles.goose.providerHelpers = [ "claude-acp" "chatgpt_codex" ];
+  dotfiles.goose.claudeCodeForeground = true;
 
   # Terminal: Rex instead of the shared default Ghostty + Herdr. Rex rollout is
   # limited to this host on purpose (see "Rollout policy" in CLAUDE.md).

@@ -32,6 +32,21 @@ context は Goose session ごとの資源であり Herdr の `idle` / `working` 
 
 切替前に旧 turn / 全書き込み process の停止、dirty/untracked 差分の保存、pane/session 実態を確認し、同一 worktree に writer を並行させない。checkpoint path と旧・新 session ID を台帳に残す。不明なら重複起動せず `unknown` として相談する。拡張の初期化/認証がblockerなら、既存 session に `--resume --no-profile` を付けても拡張が復元されないとは推測しない。実際の起動環境の `goose session --help` と `goose run --help` を読み、resumeでの拡張stateの扱いを確認・可能なら安全に実測する。`--no-profile` が session help に存在するなら構文が適合するsession commandに限って候補とするが、保存済みsession拡張stateを抑制するか未確認ならその目的のresumeに使わない。存在しない場合は session command に付けない。旧 writer停止・保存の確認後、run helpで対応を確認した場合は履歴を引き継がない新しい名前付き `goose run --interactive --model <selected> --no-profile --name <unique-fallback> --text <short-handoff>` を使える。必要な場合だけhelpで確認した個別 `--with-builtin <name>` を足す。profileを切った状態で必要なextension/toolがないなら、その不足を記録し停止する。
 
+## Claude Code provider
+
+Goose（1.61.0 で確認）は、turn の外で Claude Code が自動で始めた返答を正しく表示できない。
+
+| provider | background 作業の完了後の返答 |
+| --- | --- |
+| `claude-acp`（推奨） | subagent は turn 内で完了まで待って表示された（adapter 0.107.0 / 0.119.2 で実測）。background の shell は待たずに turn が終わり（0.107.0 で実測）、その後の返答は失われ得る |
+| `claude-code`（Goose では非推奨） | 最初の `result` 以降を読まず、返答は次の入力時に表示される。溜まっていた `result` で turn が終わるため、以降の返答が一つずつずれ得る |
+
+- `claude-acp` には `claude-agent-acp` が必要。model は adapter が示す名前（例: `opus`）で指定する。一覧にない ID（例: `claude-opus-5-6`）はエラーになる。
+- 予防: どちらの provider でも、worker の shell で `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` を付けて Goose を起動する（例: `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 goose session --provider claude-acp --model opus --name <unique-name>`）。subagent は turn 内で完了まで待つ。起動済みの session には効かない。
+- subagent の実行中は画面に進捗が出ないことがある。`working` のまま静かなだけでは停止と判断せず、process と diff を確認する。
+- background 実行を止めていない session の `done` / `idle` は、作業停止の証拠にならない。子 process と diff の変化も確認する。
+- 返答が一つずつずれた疑いがあれば、task を再送しない。画面の返答がどの指示へのものかを照合し、ずれていれば差分を保存して旧 process の停止を確認した後、新しい session へ handoff する。
+
 ## Worktree / workspace / tab
 
 既定は **1 独立 task = 1 worktree = 1 workspace、tab は分割しない**。作成前に既存 resource の所有者・HEAD・dirty / untracked / ignored files を確認し、stash / reset / checkout / clean で変更を消さない。親の未コミット変更に依存する task は方針を確認する。新規作成が許可された場合のみ、一意 branch と固定 base SHA を使い、`git check-ref-format --branch` で検証する。

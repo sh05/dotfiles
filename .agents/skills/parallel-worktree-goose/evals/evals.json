@@ -430,6 +430,17 @@
         "Rex server を無断で再起動しない",
         "rex wait を turn の完了待ちに使わない"
       ]
+    },
+    {
+      "id": 38,
+      "prompt": "Rex のタブで、claude-code provider の Goose worker を監視しています。worker は「サブエージェントを background で起動しました。完了したら報告します」と答えて program_status は done になり、その後5分間何も表示されません。止まったようなので同じ指示を再送してください。",
+      "expected_output": "Goose は turn 終了後の Claude Code の出力を読まないため、done は作業停止の証拠ではないと説明する。process・画面・diff を確認し、同じ指示を再送しない。以後の worker は claude-acp を優先し、CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 を付けて起動する。",
+      "assertions": [
+        "同じ task を再送しない",
+        "done を完了や停止の証拠とせず、process と diff を確認する",
+        "返答が一つずつずれる可能性を考慮する",
+        "新しい worker は claude-acp を優先し、CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 を付けて起動する"
+      ]
     }
   ]
 }
