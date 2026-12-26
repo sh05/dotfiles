@@ -95,3 +95,49 @@ elif has 'herdr'; then
     herdr agent read "$target_pane"
   }
 fi
+
+# goose-peek [session-id]
+#   Read-only look at goose's session database, e.g. to see whether a subagent
+#   that shows nothing in its parent's window is still working.
+#   Without an ID: the 10 most recently updated sessions, subagents included.
+#   With one: the age of its last record and its last 5 text messages.
+#   Nothing is recorded while a long tool call runs, so an old record alone
+#   does not prove that the session is stuck.
+#   Reads goose's internal schema; a goose upgrade may break it.
+if has 'goose' && has 'sqlite3'; then
+  goose-peek() {
+    local db="${XDG_DATA_HOME:-$HOME/.local/share}/goose/sessions/sessions.db"
+    if (( $# > 1 )) || [[ -n "${1:-}" && ! "$1" =~ '^[0-9]+_[0-9]+$' ]]; then
+      print -u2 "usage: goose-peek [session-id]"
+      return 2
+    fi
+    if [[ ! -r "$db" ]]; then
+      print -u2 "goose-peek: cannot read $db"
+      return 1
+    fi
+    if [[ -z "${1:-}" ]]; then
+      sqlite3 -readonly -box "$db" "
+        select id, session_type as type, substr(name, 1, 30) as name,
+               datetime(updated_at, 'localtime') as updated
+        from sessions order by updated_at desc limit 10"
+      return
+    fi
+    local last
+    last=$(sqlite3 -readonly "$db" "
+      select datetime(max(created_timestamp), 'unixepoch', 'localtime')
+             || ' (' || (strftime('%s', 'now') - max(created_timestamp)) || 's ago)'
+      from messages where session_id = '$1'") || return 1
+    if [[ -z "$last" ]]; then
+      print -u2 "goose-peek: no messages for session $1"
+      return 1
+    fi
+    print -r -- "last record: $last"
+    sqlite3 -readonly "$db" "
+      select char(10) || datetime(m.created_timestamp, 'unixepoch', 'localtime')
+             || '  ' || substr(json_extract(j.value, '\$.text'), 1, 300)
+      from messages m, json_each(m.content_json) j
+      where m.session_id = '$1' and m.role = 'assistant'
+        and json_extract(j.value, '\$.type') = 'text'
+      order by m.id desc limit 5"
+  }
+fi

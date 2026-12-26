@@ -390,7 +390,8 @@ Codex 管理 worktree、Git worktree、必要な場合の Herdr / Rex 連携を�
 Codex は repository 内の `.agents/skills/` も検出します。手順・template・eval は
 [`.agents/skills/parallel-worktree-codex/`](.agents/skills/parallel-worktree-codex/) にあります。
 plugin の lifecycle hooks は Skill とは別に維持します。provider-neutral な
-`ask-pane` helper は `config/zsh/60_agents.zsh` で管理します。provider-specific wrapper は
+`ask-pane` helper は `config/zsh/60_agents.zsh` で管理します。同じファイルの `goose-peek` は
+最近の Goose セッションを一覧し、ID（subagent も可）を渡すと直近の発言を読み取りだけで表示します。provider-specific wrapper は
 `dotfiles.goose.providerHelpers` で選択されたものだけ生成します。`"claude-code"` wrapper を使うには
 `dotfiles.ai.claudeCode.enable` も有効でなければならず、assertion が矛盾を拒否します。
 Herdr の `~/.config/herdr/config.toml` もユーザー所有で、Nix はリンク・seed・同期しません。
