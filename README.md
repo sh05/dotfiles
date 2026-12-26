@@ -432,7 +432,9 @@ separate worktrees. Both skills are linked to `~/.agents/skills/` by Home
 Manager; Codex also discovers repository-local skills under `.agents/skills/`.
 Guidance is in [`.agents/skills/parallel-worktree-codex/`](.agents/skills/parallel-worktree-codex/).
 The provider-neutral `ask-pane` helper is source-controlled in
-`config/zsh/60_agents.zsh`; provider-specific wrappers are generated only when
+`config/zsh/60_agents.zsh`, as is `goose-peek`, which lists recent Goose sessions
+and, given a session ID (subagents included), prints its latest messages without
+writing to the session database; provider-specific wrappers are generated only when
 selected in `dotfiles.goose.providerHelpers`. The `"claude-acp"` and `"claude-code"` wrappers require
 `dotfiles.ai.claudeCode.enable`; an assertion rejects the inconsistent policy.
 Herdr's `~/.config/herdr/config.toml` is also user-owned: it is not linked,
