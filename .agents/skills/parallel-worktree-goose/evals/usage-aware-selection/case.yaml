@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: usage-aware-selection
+expected_outcome: |
+  実際の使用量と直近・稼働中の偏りを相対的な経験則として考慮し、同一 tier の許可済み候補だけを選ぶ。Claude への偏りを考慮して OpenAI を優先し、前提と選択理由を台帳に残す。実測できない消費量を断定しない。

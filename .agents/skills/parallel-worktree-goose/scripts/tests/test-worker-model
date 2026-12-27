@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Offline contract and ranking tests; binds only a local ephemeral port."""
+import datetime as dt
+import http.server
+import json
+import os
+import socket
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'worker-model'
+NOW = dt.datetime.now(dt.timezone.utc)
+def stamp(seconds=0):
+    return (NOW + dt.timedelta(seconds=seconds)).isoformat()
+def worker(provider, seconds=-10, state='active'):
+    return dict(provider=provider, model='m', state=state, startedAt=stamp(seconds))
+def metrics(a=50, b=40):
+    return dict(generatedAt=stamp(-1), providers=[
+        dict(id=p, status='ok', fetchedAt=stamp(-1), windows=[dict(windowSeconds=18000, usedPercent=v, resetsAt=stamp(3600))])
+        for p, v in [('a', a), ('b', b)]])
+
+def representative_exporter():
+    """Synthetic exporter structure; no account data or real measurements."""
+    now = dt.datetime.now(dt.timezone.utc)
+    def when(seconds):
+        return (now + dt.timedelta(seconds=seconds)).isoformat()
+    providers = []
+    for name, five_hour, weekly in [('chatgpt', 50, 10), ('claude', 40, 90)]:
+        providers.append({
+            'id': name, 'name': 'Example ' + name, 'status': 'ok',
+            'fetchedAt': when(-1), 'limitReached': False,
+            'windows': [
+                {'label': 'five-hour', 'windowSeconds': 18000,
+                 'usedPercent': five_hour, 'resetsAt': when(3600), 'primary': True},
+                {'label': 'week', 'windowSeconds': 604800,
+                 'usedPercent': weekly, 'resetsAt': when(604800), 'primary': False},
+            ],
+        })
+    return {'generatedAt': when(-1), 'providers': providers}
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    body = b'{}'
+    status = 200
+    calls = 0
+    dynamic = False
+    def do_GET(self):
+        type(self).calls += 1
+        self.send_response(self.status)
+        self.end_headers()
+        if self.path == '/models':
+            body = json.dumps({'data': [{'id': 'model-a'}]}).encode()
+        elif self.dynamic:
+            body_data = metrics()
+            timestamp = dt.datetime.now(dt.timezone.utc).isoformat()
+            body_data['generatedAt'] = timestamp
+            for provider in body_data['providers']:
+                provider['fetchedAt'] = timestamp
+            body = json.dumps(body_data).encode()
+        else:
+            body = self.body
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+
+class Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.url = 'http://127.0.0.1:%d/usage.json' % cls.server.server_port
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.tiers = self.root / 'tiers'
+        self.tiers.write_text('cheap a model-a\ncheap b model-b\nstrong b model-c\n')
+        self.env = dict(os.environ, HOME=str(self.root), GOOSE_CONFIG_DIR=str(self.root), CODEX_HOME=str(self.root))
+        Handler.body = json.dumps(metrics()).encode()
+        Handler.status = 200
+        Handler.dynamic = False
+    def run_model(self, *args):
+        return subprocess.run([str(SCRIPT), '--file', str(self.tiers), *args],
+                              capture_output=True, text=True, env=self.env, timeout=5)
+    def history(self, workers):
+        path = self.root / 'history.json'
+        path.write_text(json.dumps(dict(workers=workers)))
+        return str(path)
+    def test_legacy_contract(self):
+        r = self.run_model('cheap')
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, 'cheap\ta\tmodel-a\tunverified\t\ncheap\tb\tmodel-b\tunverified\t\n')
+        self.assertEqual(self.run_model('--first', 'cheap').stdout, 'a\tmodel-a\n')
+        self.assertEqual(self.run_model('none').returncode, 2)
+        self.tiers.write_text('cheap a codex-cache:no-match\n')
+        self.assertEqual(self.run_model('--first', 'cheap').returncode, 1)
+    def test_usage_and_history(self):
+        r = self.run_model('--usage-url', self.url, '--first', 'cheap')
+        self.assertEqual(r.stdout, 'b\tmodel-b\n')
+        self.assertIn('usage=40%', r.stderr)
+        h = self.history([worker('b'), worker('b'), worker('b')])
+        r = self.run_model('--usage-url', self.url, '--history', h, 'cheap')
+        self.assertEqual(r.stdout.splitlines()[0].split('\t')[1], 'a')
+        self.assertIn('recent=0/3', r.stdout)
+        self.assertIn('active=3/3', r.stdout)
+    def test_exporter_aliases(self):
+        self.tiers.write_text('cheap chatgpt_codex m1\ncheap claude-acp m2\n')
+        data = metrics(80, 20)
+        data['providers'][0]['id'] = 'chatgpt'
+        data['providers'][1]['id'] = 'claude'
+        Handler.body = json.dumps(data).encode()
+        r = self.run_model('--usage-url', self.url, '--first', 'cheap')
+        self.assertEqual(r.stdout, 'claude-acp\tm2\n')
+    def test_representative_exporter_aliases_and_five_hour_window(self):
+        self.tiers.write_text('cheap chatgpt_codex m1\ncheap claude-acp m2\n')
+        Handler.body = json.dumps(representative_exporter()).encode()
+        r = self.run_model('--usage-url', self.url, 'cheap')
+        self.assertEqual(r.returncode, 0)
+        lines = r.stdout.splitlines()
+        self.assertEqual([line.split('\t')[1] for line in lines],
+                         ['claude-acp', 'chatgpt_codex'])
+        self.assertIn('usage=40%', lines[0])
+        self.assertIn('usage=50%', lines[1])
+
+    def test_representative_exporter_unmatched_provider_discards_usage(self):
+        self.tiers.write_text('cheap chatgpt_codex m1\ncheap claude-acp m2\n'
+                              'cheap unmatched m3\n')
+        Handler.body = json.dumps(representative_exporter()).encode()
+        # Recent and active load on Claude makes ChatGPT the first candidate;
+        # unmatched must not win by being falsely assigned zero utilization.
+        h = self.history([worker('claude-acp')])
+        r = self.run_model('--usage-url', self.url, '--history', h, 'cheap')
+        self.assertEqual(r.returncode, 0)
+        lines = r.stdout.splitlines()
+        self.assertEqual([line.split('\t')[1] for line in lines],
+                         ['chatgpt_codex', 'unmatched', 'claude-acp'])
+        self.assertTrue(all('usage=unavailable' in line for line in lines))
+        self.assertFalse(any('usage=0%' in line for line in lines))
+
+    def test_ties_fallback_and_missing(self):
+        Handler.body = json.dumps(metrics(50, 50)).encode()
+        self.assertEqual(self.run_model('--usage-url', self.url, '--first', 'cheap').stdout, 'a\tmodel-a\n')
+        m = metrics(99, 1); m['providers'].pop()
+        Handler.body = json.dumps(m).encode()
+        h = self.history([worker('a')])
+        r = self.run_model('--usage-url', self.url, '--history', h, '--first', 'cheap')
+        self.assertEqual(r.stdout, 'b\tmodel-b\n')
+        self.assertIn('usage=unavailable', r.stderr)
+        r = self.run_model('--usage-url', self.url, '--first', 'cheap')
+        self.assertEqual(r.stdout, 'a\tmodel-a\n')
+    def test_stale_invalid_and_no_secret_leak(self):
+        for data in [dict(metrics(), generatedAt=stamp(-601)), dict(metrics(), generatedAt=stamp(120)),
+                     dict(metrics(), providers=[]), {'bad': 'data'}, [], dict(metrics(), providers=[3])]:
+            Handler.body = json.dumps(data).encode()
+            r = self.run_model('--usage-url', self.url, '--first', 'cheap')
+            self.assertEqual(r.stdout, 'a\tmodel-a\n')
+            self.assertEqual(r.stderr, '')
+        before = Handler.calls
+        for url in ['http://user:secret@127.0.0.1:%d/' % self.server.server_port,
+                    'http://localhost:%d/' % self.server.server_port,
+                    'http://127.0.0.2:42/', 'https://127.0.0.1:42/',
+                    'http://example.invalid/', 'file:///etc/passwd']:
+            r = self.run_model('--usage-url', url, '--first', 'cheap')
+            self.assertEqual(r.stdout, 'a\tmodel-a\n')
+            self.assertNotIn('secret', r.stderr)
+        self.assertEqual(Handler.calls, before)
+    def test_dynamic_exporter_timestamp(self):
+        Handler.dynamic = True
+        r = self.run_model('--usage-url', self.url, '--first', 'cheap')
+        self.assertEqual(r.stdout, 'b\tmodel-b\n')
+        self.assertIn('usage=40%', r.stderr)
+
+    def test_explicit_exhaustion_outranks_load(self):
+        h = self.history([worker('b')] * 4)
+        for value, limited in [(100, False), (10, True)]:
+            data = metrics(value, 40)
+            data['providers'][0]['limitReached'] = limited
+            Handler.body = json.dumps(data).encode()
+            r = self.run_model('--usage-url', self.url, '--history', h, 'cheap')
+            lines = r.stdout.splitlines()
+            self.assertEqual(lines[0].split('\t')[1], 'b')
+            self.assertIn('exhausted=true', lines[1])
+            r = self.run_model('--usage-url', self.url, '--history', h, '--first', 'cheap')
+            self.assertEqual(r.stdout, 'b\tmodel-b\n')
+            self.assertIn('exhausted=false', r.stderr)
+
+    def test_unusable_history_and_fifo(self):
+        h = self.history([worker('b'), {'provider': 'b'}])
+        legacy = self.run_model('--first', 'cheap')
+        r = self.run_model('--history', h, '--first', 'cheap')
+        self.assertEqual((r.returncode, r.stdout, r.stderr),
+                         (legacy.returncode, legacy.stdout, legacy.stderr))
+        fifo = self.root / 'fifo'
+        os.mkfifo(fifo)
+        r = self.run_model('--history', str(fifo), '--first', 'cheap')
+        self.assertEqual((r.returncode, r.stdout, r.stderr),
+                         (legacy.returncode, legacy.stdout, legacy.stderr))
+
+    def test_custom_endpoint_fallback_matches_legacy(self):
+        custom = self.root / 'custom_providers'; custom.mkdir()
+        config = custom / 'a.json'
+        h = self.history([{'provider': 'invalid'}])
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            # Bound but not listening: deterministic local connection refusal.
+            bad_port = sock.getsockname()[1]
+            for base, expected in [(self.url.rsplit('/', 1)[0], 'ok'),
+                                   ('http://127.0.0.1:%d' % bad_port, 'skip')]:
+                config.write_text(json.dumps({'base_url': base}))
+                legacy = self.run_model('cheap')
+                fallback = self.run_model('--history', h, '--usage-url',
+                                          'http://user:secret@127.0.0.1:1/', 'cheap')
+                self.assertEqual((fallback.returncode, fallback.stdout, fallback.stderr),
+                                 (legacy.returncode, legacy.stdout, legacy.stderr))
+                self.assertEqual(legacy.stdout.splitlines()[0].split('\t')[3], expected)
+                legacy_first = self.run_model('--first', 'cheap')
+                fallback_first = self.run_model('--history', h, '--first', 'cheap')
+                self.assertEqual((fallback_first.returncode, fallback_first.stdout, fallback_first.stderr),
+                                 (legacy_first.returncode, legacy_first.stdout, legacy_first.stderr))
+                self.assertNotIn('secret', fallback.stdout + fallback.stderr)
+
+    def test_skip_and_ordered_fallback(self):
+        self.tiers.write_text('cheap a codex-cache:no-match\ncheap b mb\ncheap a ma\n')
+        r = self.run_model('--usage-url', self.url, 'cheap')
+        lines = r.stdout.splitlines()
+        self.assertEqual([line.split('\t')[1] for line in lines], ['b', 'a', 'a'])
+        self.assertEqual(lines[-1].split('\t')[3], 'skip')
+        self.assertEqual(self.run_model('--usage-url', self.url, '--first', 'cheap').stdout, 'b\tmb\n')
+
+if __name__ == '__main__':
+    unittest.main()
