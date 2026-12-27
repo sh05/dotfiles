@@ -2,7 +2,31 @@
 # Resolve a worker tier (cheap / strong / local ...) to Goose provider + model
 # candidates, in the order the user listed them in their tier file.
 #
-#   worker-model [--first] [--file PATH] TIER
+#   worker-model [--first] [--file PATH] [--usage-url URL] [--history PATH] TIER
+#
+# Optional ranking is opt-in, and does not override an explicit user model.
+# --usage-url accepts HTTP on literal 127.0.0.1 or [::1] only; no redirects,
+# proxy, credentials, DNS or remote requests. Timeout: 2 seconds. usage.json:
+# {"generatedAt":"ISO-8601", "providers":[{"id":"PROVIDER", "status":"ok",
+#   "fetchedAt":"ISO-8601", "windows":[{"windowSeconds":18000,
+#   "usedPercent":42, "resetsAt":"ISO-8601"}]}]}. Tier providers
+# chatgpt_codex and claude-acp map to exporter ids chatgpt and claude;
+# other provider ids must match exactly. Snapshot and each fetch must be at most
+# 10 minutes old, reset in the future, and have usable data for EVERY candidate
+# provider; otherwise utilization is ignored for all, not treated as zero.
+# --history reads {"workers":[{"provider":"...", "model":"...",
+#   "startedAt":"ISO-8601", "state":"active"|"done"|"failed"}]}.
+# History must be complete and valid or is ignored. Recent means past hour;
+# active means state=active, regardless of age. Count each separately, so an
+# active recent worker counts in both. No state or files are changed.
+# Rank explicitly exhausted providers last, then ascending by
+# (usedPercent/100 + recent share + active share), with absent inputs
+# omitted, then tier order. limitReached=true or 100% means exhausted. Shares have equal weight; this is a
+# balancing heuristic, not an inferred session consumption rate or forecast.
+# With neither usable input, tier order is unchanged. --first retains its TSV
+# stdout contract; ranking explanations go to stderr, otherwise in TSV notes.
+# Custom-provider endpoints retain the existing resolver probes, including
+# their configured network access; the loopback restriction is for usage-url.
 #
 # Tier file (user-owned, never linked by Nix; default ~/.config/goose/worker-tiers):
 #   # tier   provider       model
@@ -29,11 +53,14 @@ set -euo pipefail
 
 file="${GOOSE_WORKER_TIERS:-$HOME/.config/goose/worker-tiers}"
 first=0
+usage_url="" history="" ranking=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --first) first=1; shift ;;
-    --file) file="$2"; shift 2 ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    --file) [ $# -ge 2 ] || exit 64; file="$2"; shift 2 ;;
+    --usage-url) [ $# -ge 2 ] || exit 64; usage_url="$2"; ranking=1; shift 2 ;;
+    --history) [ $# -ge 2 ] || exit 64; history="$2"; ranking=1; shift 2 ;;
+    -h|--help) sed -n '2,/^set -euo pipefail/{ /^set -euo pipefail/d; p; }' "$0"; exit 0 ;;
     --) shift; break ;;
     -*) echo "worker-model: unknown option $1" >&2; exit 64 ;;
     *) break ;;
@@ -41,6 +68,202 @@ while [ $# -gt 0 ]; do
 done
 [ $# -eq 1 ] || { echo "usage: worker-model [--first] [--file PATH] TIER" >&2; exit 64; }
 tier="$1"
+
+if [ "$ranking" = 1 ]; then
+  # Reuse the legacy resolver, including its custom-provider probes.
+  tmp=$(mktemp) || exit 1
+  trap 'rm -f "$tmp"' EXIT
+  rc=0
+  "$0" --file "$file" "$tier" >"$tmp" || rc=$?
+  [ "$rc" = 0 ] || [ "$rc" = 1 ] || exit "$rc"
+  python3 - "$tmp" "$usage_url" "$history" "$first" <<'PYRANK'
+import datetime as dt
+import http.client
+import ipaddress
+import json
+import math
+import os
+import signal
+import stat
+import sys
+from urllib.parse import urlsplit
+
+path, url, history_path, first = sys.argv[1:]
+with open(path, encoding="utf-8") as f:
+    rows = [line.rstrip("\n").split("\t", 4) for line in f]
+valid = [r for r in rows if len(r) == 5 and r[3] != "skip"]
+providers = {r[1] for r in valid}
+now = dt.datetime.now(dt.timezone.utc)
+def timestamp(value):
+    if not isinstance(value, str):
+        raise ValueError()
+    t = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError()
+    return t.astimezone(dt.timezone.utc)
+def unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError()
+        obj[key] = value
+    return obj
+def parse(data):
+    return json.loads(data, object_pairs_hook=unique_object,
+                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+usage, history = None, None
+if url and providers:
+    try:
+        u = urlsplit(url)
+        if (u.scheme != "http" or not u.hostname or u.username is not None or
+            u.password is not None or u.fragment or u.query or
+            u.hostname not in ("127.0.0.1", "::1") or
+            not ipaddress.ip_address(u.hostname).is_loopback or not u.port):
+            raise ValueError()
+        def timeout_handler(signum, frame):
+            raise TimeoutError()
+        previous = signal.signal(signal.SIGALRM, timeout_handler)
+        signal.setitimer(signal.ITIMER_REAL, 2)
+        conn = http.client.HTTPConnection(u.hostname, u.port, timeout=2)
+        try:
+            conn.request("GET", u.path or "/usage.json", headers={"Accept": "application/json"})
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ValueError()
+            data = response.read(1048577)
+            if len(data) > 1048576:
+                raise ValueError()
+        finally:
+            conn.close()
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+        now = dt.datetime.now(dt.timezone.utc)
+        doc = parse(data)
+        age = (now - timestamp(doc["generatedAt"])).total_seconds()
+        if not 0 <= age <= 600:
+            raise ValueError()
+        aliases = {"chatgpt_codex": "chatgpt", "claude-acp": "claude"}
+        expected = {name: aliases.get(name, name) for name in providers}
+        observations = {}
+        for p in doc["providers"]:
+            name = p["id"]
+            if name not in expected.values():
+                continue
+            if name in observations or p["status"] != "ok":
+                raise ValueError()
+            fetched_age = (now - timestamp(p["fetchedAt"])).total_seconds()
+            if not 0 <= fetched_age <= 600:
+                raise ValueError()
+            windows = [w for w in p["windows"] if w.get("windowSeconds") == 18000]
+            if len(windows) != 1:
+                raise ValueError()
+            w = windows[0]
+            v = w["usedPercent"]
+            if (isinstance(v, bool) or not isinstance(v, (int, float)) or
+                not math.isfinite(v) or not 0 <= v <= 100 or
+                timestamp(w["resetsAt"]) <= now):
+                raise ValueError()
+            limited = p.get("limitReached", False)
+            if not isinstance(limited, bool):
+                raise ValueError()
+            observations[name] = (v, limited or v == 100)
+        usage = {name: observations[exporter] for name, exporter in expected.items()}
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError, OSError, OverflowError, http.client.HTTPException, UnicodeError):
+        usage = None
+if history_path and providers:
+    try:
+        fd = os.open(history_path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError()
+            with os.fdopen(fd, "rb") as f:
+                fd = -1
+                data = f.read(1048577)
+        finally:
+            if fd != -1:
+                os.close(fd)
+        if len(data) > 1048576:
+            raise ValueError()
+        doc = parse(data)
+        workers = doc["workers"]
+        if not isinstance(workers, list):
+            raise ValueError()
+        recent = {p: 0 for p in providers}
+        active = {p: 0 for p in providers}
+        for worker in workers:
+            name, model, state = worker["provider"], worker["model"], worker["state"]
+            if (not isinstance(name, str) or not name or not isinstance(model, str) or
+                not model or state not in ("active", "done", "failed")):
+                raise ValueError()
+            age = (now - timestamp(worker["startedAt"])).total_seconds()
+            if age < 0:
+                raise ValueError()
+            if name in providers:
+                recent[name] += int(age <= 3600)
+                active[name] += int(state == "active")
+        history = (recent, active)
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError, OSError, OverflowError, UnicodeError):
+        history = None
+
+# No usable ranking signal: preserve the resolver's output, including skips.
+if usage is None and history is None:
+    if first == "1":
+        for row in rows:
+            if len(row) != 5:
+                continue
+            if row[3] == "skip":
+                print("worker-model: skip %s %s: %s" % (row[1], row[2], row[4]), file=sys.stderr)
+            else:
+                print(row[1] + "\t" + row[2])
+                break
+    else:
+        for row in rows:
+            print("\t".join(row))
+    sys.exit(0 if valid else 1)
+
+def score(row):
+    p = row[1]
+    score = usage[p][0] / 100 if usage is not None else 0
+    if history is not None:
+        for counts in history:
+            total = sum(counts.values())
+            if total:
+                score += counts[p] / total
+    return score
+
+def rank(row):
+    exhausted = usage[row[1]][1] if usage is not None else False
+    return (exhausted, score(row))
+
+def explanation(row):
+    p = row[1]
+    parts = ["usage=" + (str(usage[p][0]) + "%" if usage is not None else "unavailable")]
+    if usage is not None:
+        parts.append("exhausted=" + str(usage[p][1]).lower())
+    if history is None:
+        parts.append("history=unavailable")
+    else:
+        for label, counts in zip(("recent", "active"), history):
+            parts.append("%s=%d/%d" % (label, counts[p], sum(counts.values())))
+    parts.append("score=%.6f" % score(row))
+    return ", ".join(parts) + "; equal scores use tier order"
+valid.sort(key=rank)  # stable: tier order breaks ties
+if first == "1":
+    if valid:
+        row = valid[0]
+        print("worker-model: " + explanation(row), file=sys.stderr)
+        print(row[1] + "\t" + row[2])
+else:
+    for row in valid:
+        row[4] = (row[4] + "; " if row[4] else "") + explanation(row)
+        print("\t".join(row))
+    for row in rows:
+        if len(row) == 5 and row[3] == "skip":
+            print("\t".join(row))
+sys.exit(0 if valid else 1)
+PYRANK
+  exit $?
+fi
 
 [ -r "$file" ] || { echo "worker-model: no tier file at $file" >&2; exit 2; }
 

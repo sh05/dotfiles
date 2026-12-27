@@ -31,13 +31,15 @@ description: >-
 ## 親の責務
 
 - 依存、受け入れ条件、変更範囲、許可を決め、task file と親専用の台帳を用意する。複数依頼は bounded task に分解し、曖昧さ・共通ファイル・依存を整理してから割り当てる。
-- 一 worker につき一 task を割り当て、`max_workers` を超える項目は queue に残す。task file に停止条件を書き、子は完了報告後に親のレビューと新しい割当を待つ。
+- 一 worker につき一 task を割り当て、`max_workers` を超える項目は queue に残す。既定は同時 2、必要なら 3 を目安にし、より増やす前にユーザーと利用枠・共有資源を確認する。task file に停止条件を書き、子は完了報告後に親のレビューと新しい割当を待つ。
 - 台帳に依存・queue・担当・状態・次の行動・worktree / pane / session ID・検証結果を記録する。実際の pane / process / cwd / session と照合し、ユーザーの進捗質問には最新の状態・ブロッカーを答える。
+- 子の作業中に親が最終応答で turn を終えると、子の完了は親への自動通知や自動再開を意味しない。ユーザーが完了までの遂行を求め、作業中の子がいる間は、親も前面で監視・レビューを続ける。「完了次第確認します」とだけ言って入力待ちに戻らない。短時間 wait の timeout 後は状態・画面を観察して台帳を更新し、他に管理作業がなくても期限付き wait を再開する。この観察・記録は次の待機前に行う管理作業であり、盲目的に timeout だけを連続させない。各 wait の上限は維持する。
+- 本人の入力・承認が必要、ユーザーが中断を求めた、実行時間や turn の制約で継続できない場合は止まり、子がまだ動作中か不明か、最後の観測、次の確認手順を明記する。自動で続行・通知すると約束しない。worker に再送・再起動しない。
 - 子の diff・受け入れ条件・テストを確認してから検証済みとする。stacked PR の base / 統合順を管理し、commit / push / PR / merge は許可された範囲だけ行う。
 
 ## 子 session の model と context
 
-子 session の provider / model は具体名でなく tier（既定 `cheap`、判断を要する task は `strong`、機械的な task は `local`）で選ぶ。親が設計を詰めて task を具体化するので、子は安い tier でよい。`scripts/worker-model <tier>` が user 所有の tier 表（`~/.config/goose/worker-tiers`）を上から順に解決し、届かない自宅 LLM などを skip して候補を出す。表に並んだ順に次候補へ進むことは user の事前許可とみなすが、表にない model へは切り替えず、切り替えた事実と理由を台帳と報告に残す。tier 表がない（exit 2）host では従来どおり `gpt-6-luna` を既定とする。user の明示的 model override を最優先する（親 session は変更しない）。provider は help にあれば `--provider` で必ず明示する（省略すると設定中の provider に送られる）。実 help に沿って provider/model が不確かなときは名前付きの最小 safe probe を一度行い、成功はその時点で応答可能なことだけを確認した証拠として記録する。非対応・認証失敗なら tier 表の次候補へ進み、候補が尽きたら停止して相談する。非同期拡張/auth UI は `pending/unknown` とし、送信済みの可能性がある probe/task を再送せず、認証判断をユーザーに委ねる。拡張初期化が阻害する場合、旧 writer 停止と差分保存の確認後に、`goose run --help` で確認した構文によるresume/forkしない新しい名前付き `goose run --interactive --no-profile` と必要最小限のhelp確認済みbuiltinだけを使うfallbackを検討する。session helpにないflagをsession commandに付けない。既存 session への `--resume --no-profile` は、実helpでそのcommand対応を確認し、拡張stateの復元を実測できた場合だけ候補とする。復元抑制が未確認なら使わず、helpにflagがなければsession commandに付けない。task 要件は model 能力・限界に合わせる。手順は [references/orchestration.md](references/orchestration.md#model-context-and-handoff)。
+子 session の provider / model は具体名でなく tier（既定 `cheap`、判断を要する task は `strong`、機械的な task は `local`）で選ぶ。親が設計を詰めて task を具体化し、能力の制約も確認する。`scripts/worker-model` は user 所有の tier 表（`~/.config/goose/worker-tiers`）の候補を解決する。利用可能な localhost 使用量と直近・稼働中の子の偏りを使い同じ tier 内で選び、利用できなければ偏りのみ、両方なければ表順に戻る。明示的失敗時は選択済みの同 tier 候補順に進むことを user の事前許可とみなすが、表にない model へは切り替えず、選択と切替の理由を台帳と報告に残す。tier 表がない（exit 2）host では従来どおり `gpt-6-luna` を既定とする。user の明示的 model override を最優先する（親 session は変更しない）。provider は help にあれば `--provider` で必ず明示する（省略すると設定中の provider に送られる）。実 help に沿って provider/model が不確かなときは名前付きの最小 safe probe を一度行い、成功はその時点で応答可能なことだけを確認した証拠として記録する。非対応・認証失敗なら 今回の同 tier 候補順で次の候補へ進み、候補が尽きたら停止して相談する。非同期拡張/auth UI は `pending/unknown` とし、送信済みの可能性がある probe/task を再送せず、認証判断をユーザーに委ねる。拡張初期化が阻害する場合、旧 writer 停止と差分保存の確認後に、`goose run --help` で確認した構文によるresume/forkしない新しい名前付き `goose run --interactive --no-profile` と必要最小限のhelp確認済みbuiltinだけを使うfallbackを検討する。session helpにないflagをsession commandに付けない。既存 session への `--resume --no-profile` は、実helpでそのcommand対応を確認し、拡張stateの復元を実測できた場合だけ候補とする。復元抑制が未確認なら使わず、helpにflagがなければsession commandに付けない。task 要件は model 能力・限界に合わせる。手順は [references/orchestration.md](references/orchestration.md#model-context-and-handoff)。
 
 開始前に task の依存・規模・検証量を見積もり、独立した成果だけを分ける。worktree はファイル、Goose session は会話 context の境界。Herdr の `idle` / `working` から context 使用量を推測せず、meter が確認できない場合は `unknown` とする。
 

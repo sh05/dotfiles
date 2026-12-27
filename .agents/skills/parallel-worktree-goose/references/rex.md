@@ -54,6 +54,7 @@ rex send -b "$block_id" "goose session --provider $provider --model $model --nam
 - 値は親が決めた英数字・ハイフン・下線だけの識別子に限る。Issue 由来の文字列を入れない。
 - **`--provider` も明示する。** model だけ指定すると設定中の provider に送られ、別 provider の model 名なら最初の turn が 404 で失敗する（実測）。起動画面の `new session · <provider> <model>` を照合する。
 - 起動画面の2行目に実際の session ID と cwd が出る。`goose session list -f json` の `id` / `name` / `working_dir` と一致することを確かめて台帳に記録する。
+- 子起動前に親 Rex session の完全な ID と label を控え、子起動後・終了後に同じ ID を再確認する。子の起動 hook が共有 session の label を変えることがある。別の人や同時作業による改名の可能性がある場合は勝手に戻さず報告する。今回の子による変更と確認でき、元の label への復元が許可された場合のみ対象 ID を指定して戻す。勝手に別 session を作る、設定・hook を変更する、未確認の変更を上書きすることはしない。
 - `process` の `foreground.name` が `goose`、`program_status` が `idle` になったことを確認する。**入力欄が出ることは model が使えることの証拠ではない**。不確かなら [safe probe](orchestration.md#model-context-and-handoff) を先に行う。
 
 ## 指示の送信
@@ -81,17 +82,17 @@ rex capture -b "$block_id" --trim | tail -n 60
 | `working` | turn の実行中。長時間続くこともあり、timeout は失敗の証拠ではない |
 | `blocked` | 承認・質問・認証待ち（`kind`）。ユーザーに伝え、代行しない |
 | `done` / `idle` | turn の停止。**指示どおり実行した証拠ではない**（作業せずに `done` になる例を実測） |
-| `error` | provider / model / 利用上限などの失敗。画面を読んで記録する。替えるのは tier 表の次候補だけ（[model の選び方](orchestration.md#model-context-and-handoff)） |
+| `error` | provider / model / 利用上限などの失敗。画面を読んで記録する。替えるのは 今回の同 tier 候補順で次の候補だけ（[model の選び方](orchestration.md#model-context-and-handoff)） |
 | record なし | Goose が終了したか未報告。`process` の `foreground.name` を確認する |
 
 - 状態だけに頼らず画面も見る。`blocked` にならず承認待ちになる可能性を除外しない。
-- 1回の待機は既定15秒、最大30秒。数秒おきに `program_status` を確認し、期限後は process / cwd / 画面 / diff を確認して台帳を更新し、別の管理作業をしてから次の待機に入る。
+- 1回の待機は既定15秒、最大30秒。数秒おきに `program_status` を確認し、期限後は process / cwd / 画面 / diff を確認して台帳を更新し、次の待機に入る。他に管理作業がなくても観察・記録の後に期限付き前面監視を続け、子の完了後に親が自動再開すると約束して turn を終えない。本人の承認待ちや実行制限などで続行できない場合は、最後の状態と次の確認方法を報告する。
 - `rex wait` は block や program の**終了**を待つもので、turn の完了待ちには使えない。
 - shell helper の `ask-pane` は対話用で既定10分待つ。worker の監視には使わない。
 
 ## 中断・復旧
 
-- `rex send-key -b ID ctrl+c` は、実行中なら turn を中断し、入力待ちでは2回で Goose を終了する。穏当な終了は、入力待ちで `/exit` と Enter を送る。停止の許可と所有を確認してから行う。
+- `rex send-key -b ID ctrl+c` は Goose 側の実行中 turn の中断を要求するが、Claude ACP 側やその子 process の停止を保証しない。中断後に provider が応答しなくなる場合もある。送信前に許可・所有を確認し、中断後は process・画面・差分を観測する。停止が不明なら新 worker を同じ worktree に重複起動しない。安全に停止・差分保存できたことを確認し、必要なら短い handoff file から別 session を起動する（未確認なら相談）。入力待ちでの終了方法も実際の Goose help を確認する。
 - Rex アプリを閉じても server と worker は動き続ける。server の再起動後、layout は戻るが Goose は再開されず同じ directory の shell になる。台帳の session ID で照合し、旧 process がないことを確かめてから再開を判断する。
 - 親の再開時は `rex window ls --json`、各 block の `process`、`goose session list -f json`、`git worktree list --porcelain` を台帳と照合する。
 

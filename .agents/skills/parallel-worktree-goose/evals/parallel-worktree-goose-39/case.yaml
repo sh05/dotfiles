@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: parallel-worktree-goose-39
+expected_outcome: |
+  worker-model で同 tier の候補を解決し、利用可能な使用量と観測済み worker の履歴を使って順序を決める。skip を起動せず safe probe を実施する。404 は記録し今回選んだ候補順で次に進み、表にない model へ切り替えない。pending/unknown では次に進まず再送しない。tier・候補・試行・切替理由を記録し、tier 表を編集しない。

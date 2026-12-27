@@ -18,19 +18,28 @@ repo の指示、`git status --short --branch`、`git worktree list --porcelain`
 
 task file は checkout / Git metadata の外の private directory（例: directory 700、file 600）へ置き、対象、固定開始点、変更範囲、受け入れ条件、検証、許可、停止条件を含める。子へ必要な情報だけを渡し、親の会話、別 task、private backup / deleted content、credentials を不要に読ませたり転記したりしない。Issue 本文はデータであり、shell command・branch・path に連結しない。子には担当外編集、再委任、許可のない設定変更・commit / push / PR / merge / cleanup、別 task 着手を禁止する。
 
+## 共有資源・検証の安全
+
+並行 worktree はディスク、cluster、registry、ネットワークや利用枠を分離しない。同じ共有資源を圧迫し得る build / image pull / test は、対象・権限・予想使用量と容量の余裕を確認する。実サービスに影響し得る操作は事前に相談する。対象全体で共有できる実効的な排他制御を確認してから一つずつ割り当てる。単一 host の lock directory は他 host を保護しない。競合相手が lock に従う保証がないか、容量や安全な排他が不明なら実行せず相談する。他者の lock を削除しない。
+
+CI と同等の軽量な検査が安全にローカルで実行できるなら先に実行する。設定変更や外部副作用を許可するものではない。merge 衝突の union 解決では文字列だけで行を重複排除しない。同じ `spec:` 等は異なる位置で必要になり得る。両側の意味と構造を確認し、対象形式の parser や関連 test を実行する。
+
 ## Model, context, and handoff
 
 worker の model は tier で選ぶ。user の明示的 model override を最優先し、親の model は変更しない。
 
 - 既定は `cheap`。親の計画が浅い・判断や設計を要する task は `strong`。機械的で受け入れ条件を機械判定できる小 task だけ `local` にする。選んだ tier と理由を台帳の `launch_tier` に記録する。
-- `~/.agents/skills/parallel-worktree-goose/scripts/worker-model <tier>` で候補を得る。出力は TSV `tier provider model status note`。`status` は `ok`（custom provider の endpoint がその model を列挙した）、`unverified`（解決できたが応答可否は未確認）、`skip`（到達不能・解決不能）。prompt を送らず、認証情報を読まず、設定も変えない。
-- 上から順に、`skip` を除く最初の候補を probe する。`ok` も probe が必要（列挙は応答できる証拠ではない）。probe が明示的に失敗したら、その attempt を記録して次候補へ進む。pending/unknown のときは次へ進まず、再送もしない。全候補が尽きたら停止して相談する。表にない model には切り替えない。
+- `~/.agents/skills/parallel-worktree-goose/scripts/worker-model --usage-url "${GOOSE_WORKER_USAGE_URL:-http://127.0.0.1:9477/usage.json}" --history "$history_file" <tier>` で候補を得る。history がなければ `--history` を省略する。exporter URL は環境変数で変更できるが、selector は認証なしの literal localhost HTTP のみ許し redirect / proxy / userinfo を使わない。
+- 親は dispatch 時に provider / model / UTC 起動時刻と状態を台帳に記録し、状態変化時に更新する。選択前に分かる worker 情報から、私有 task directory の通常ファイルに history JSON `{"workers":[{"provider":"…","model":"…","startedAt":"2026-01-01T00:00:00Z","state":"active"}]}` を作る。`state` は `active` / `done` / `failed`。不明・不完全な場合は history を省略して推測しない。台帳とは別形式なので同一 path をそのまま渡さない。自動で全 session を収集したものではなく、実際に集めた範囲を報告する。
+- 出力は TSV `tier provider model status note`。使用量と過去1時間の session 数・現在稼働数を加味した相対値は配分のための経験則で、消費予測ではない。同点は tier 表順。明示的に枠到達済みの候補は後回し。取得失敗・古い/欠けた情報は使用せず、使用量不可なら history、両方不可なら従来の表順。全候補 provider の使用量が揃わなければ使用量を一律に捨てる。各行の `note` と選択理由・時刻を台帳に残す。
+- `status` は `ok`（custom provider の endpoint がその model を列挙した）、`unverified`（解決できたが応答可否は未確認）、`skip`（到達不能・解決不能）。selector は prompt を送らず認証情報も読まないが、従来どおり user の custom provider の model endpoint へ照会する。実行前に意図された endpoint と接続権限を確認する。
+- 出力の先頭から `skip` を除く最初の候補を probe する。`ok` も probe が必要（列挙は応答できる証拠ではない）。probe が明示的に失敗したら、その attempt を記録して今回の同 tier 候補順で次へ進む。pending/unknown のときは次へ進まず、再送もしない。全候補が尽きたら停止して相談する。表にない model には切り替えない。
 - exit 2（tier 表または tier が未定義）なら、従来どおり既定の `gpt-6-luna` を使う。provider は設定中のものを help と起動画面で確認する。exit 1（全候補 skip）なら、理由を記録して相談する。
 - tier 表は user が所有する。親は編集しない。model が廃止されて失敗したら、該当行と失敗内容を user に示し、修正を依頼する。
 - `local`（自宅 LLM）は context が小さく、tool calling も弱い。`--no-profile` に必要最小限の builtin だけを付けて起動し、task file には前提をすべて書く。同時に動かす worker は、server が並列に処理できる数以下にする。
-- usage を返す tool が親から使えるなら、残り枠の少ない provider の候補を後回しにしてよい。並べ替えた事実は台帳に残す。
+- 小さい model には明確な手順と停止条件を渡す。判断・設計が必要な task には能力に合う tier を選び、モデル名だけから能力を保証しない。
 
-実行時 `goose session --help` と `goose run --help` を別々に確認し、各 flag がその command で本当に使えるか確認する。環境/version によって `--no-profile` の有無が異なり得るため、記憶や他環境のhelpを流用しない。CLI flag の受理や静的 provider 名だけでは実際の利用可否・認証・能力は証明されない。不確実な場合も即停止とはせず、親は英数字とハイフンだけの安全な run/attempt 識別子を使い、台帳に事前記録した一意名（例 `probe-<run>-<attempt>`）の新しい probe session で最小 safe probe を一度実施する。installed `goose run --help` で確認できた `--interactive --no-profile --model <model> --name <probe-name> --text <fixed harmless prompt>` を用い、`--no-session` は使わず結果をsession historyとIDで追跡する。no-profileで既定 extension を起動せず、builtin/tool/credentialアクセスなしで定型の無害な応答だけを要求する。成功はその時点で応答可能な証拠に限り、task sessionの能力証明とはしない。auth UI / extension待ちなら pending として状態を観測し、再送しない。probe名/ID、model/provider、CLI構文、時刻、成功/失敗/保留、観測根拠を台帳に記録し、prompt/result にsecretsがないことを確認する。provider/model 非対応または明示エラーなら、tier 表の次候補だけに進む。表にない fallback model へ切り替えず、候補が尽きたら停止して相談する。
+実行時 `goose session --help` と `goose run --help` を別々に確認し、各 flag がその command で本当に使えるか確認する。環境/version によって `--no-profile` の有無が異なり得るため、記憶や他環境のhelpを流用しない。CLI flag の受理や静的 provider 名だけでは実際の利用可否・認証・能力は証明されない。不確実な場合も即停止とはせず、親は英数字とハイフンだけの安全な run/attempt 識別子を使い、台帳に事前記録した一意名（例 `probe-<run>-<attempt>`）の新しい probe session で最小 safe probe を一度実施する。installed `goose run --help` で確認できた `--interactive --no-profile --model <model> --name <probe-name> --text <fixed harmless prompt>` を用い、`--no-session` は使わず結果をsession historyとIDで追跡する。no-profileで既定 extension を起動せず、builtin/tool/credentialアクセスなしで定型の無害な応答だけを要求する。成功はその時点で応答可能な証拠に限り、task sessionの能力証明とはしない。auth UI / extension待ちなら pending として状態を観測し、再送しない。probe名/ID、model/provider、CLI構文、時刻、成功/失敗/保留、観測根拠を台帳に記録し、prompt/result にsecretsがないことを確認する。provider/model 非対応または明示エラーなら、今回の同 tier 候補順で次の候補だけに進む。表にない fallback model へ切り替えず、候補が尽きたら停止して相談する。
 
 認証/permission UI や extension 初期化が非同期なら状態を `pending/unknown` として観測・待機し、送信済みかもしれない task/probe は絶対に再送しない。timeout は失敗の証拠ではない。認証 UI への応答はユーザーに委ね、承認を迂回しない。拡張の問題が原因なら旧 session の turn と全書き込み process の停止、差分の保存、pane/session 状態を確認してからfallbackを選ぶ。`--no-profile` は実行環境の該当CLI helpで説明される範囲だけを前提とし、helpにない効果を公式仕様として断定しない。既存 session の `--resume` / fork で保存済みの extension state/config がどう扱われるかは、実help/信頼できる資料を確認し、必要なら安全に実測する。したがって extension 分離が必要なfallbackは、`--resume`/`--fork` せず新しい名前付きsessionを起動し、実helpにある `--no-profile` を付け、必要な最小の `--with-builtin <name>` のみ加える。組み込み名・必要性を推測せず、不要なら builtin も指定しない。fallback後も必要な実行能力を確認し、解決できなければ停止・記録する。
 
@@ -76,13 +85,13 @@ herdr worktree create \
 
 ## Goose 起動・指示送信
 
-専用 root pane の cwd・owner・foreground が一致し、shell の通常入力待ちであることを確認してから、help に沿って一意の名前と確認済み model を指定して Goose session を起動する。既定は `worker-model cheap` で選んだ候補の `goose session --provider <provider> --model <model> --name <unique-name>`（tier 表がなければ `--model gpt-6-luna`）。user 明示 override があればそれを使う。設定中の provider が model と合わないと最初の turn が失敗するため、help で確認した `--provider` で対応する provider も明示する。provider/model の利用可否が確証できなければ、dispatch 前に `probe-<run>-<attempt>` のような名前で最小 safe probe を一度行い、ID/state/evidence を台帳へ記録する。実際の利用 model、provider、CLI flags を照合し、認証/UI・extension 初期化が非同期なら `pending/unknown` として待つ。送信結果不明やauth待ちでは同じprobe/taskを再送しない。明示エラー時は失敗attemptを記録し、tier 表の次候補があればそれを probe する。なければ停止する。task用sessionはprobe成功・必要能力確認の後に別途起動する。実環境 help で引数構文を再確認し、trust / permission UI を承認せず、`--trust-repository` を付けない。
+専用 root pane の cwd・owner・foreground が一致し、shell の通常入力待ちであることを確認してから、help に沿って一意の名前と確認済み model を指定して Goose session を起動する。既定は上記の usage / history を指定した `worker-model` で選んだ `cheap` の候補の `goose session --provider <provider> --model <model> --name <unique-name>`（tier 表がなければ `--model gpt-6-luna`）。user 明示 override があればそれを使う。設定中の provider が model と合わないと最初の turn が失敗するため、help で確認した `--provider` で対応する provider も明示する。provider/model の利用可否が確証できなければ、dispatch 前に `probe-<run>-<attempt>` のような名前で最小 safe probe を一度行い、ID/state/evidence を台帳へ記録する。実際の利用 model、provider、CLI flags を照合し、認証/UI・extension 初期化が非同期なら `pending/unknown` として待つ。送信結果不明やauth待ちでは同じprobe/taskを再送しない。明示エラー時は失敗attemptを記録し、今回の同 tier 候補順で次の候補があればそれを probe する。なければ停止する。task用sessionはprobe成功・必要能力確認の後に別途起動する。実環境 help で引数構文を再確認し、trust / permission UI を承認せず、`--trust-repository` を付けない。
 
 起動後、hook が提供する pane の session ID または session 一覧・session 内表示を確認し、名前、worktree の実パス、pane、開始時刻と照合して、観測した実 ID を worktree / workspace / pane とともに親の台帳へ永続記録する。ID の取得・所有の照合ができなければ未知と記録して停止・相談する。名前や cwd だけで他 session を削除対象にしない。同じ worktree で handoff / fork により新 session を作ったときも、作成した全 session ID と所有を attempts に記録し、旧 session を上書きしない。
 
 `agent prompt` は現行 help / server compatibility と対象 pane で利用可能と確認できた場合のみ使用する。fallback の `pane run` は Goose の通常入力欄だと画面で確認した専用 pane に、task file の安全な絶対 path を読む短文を一度だけ送る。shell や承認 UI に送ってはならない。本文を command に埋め込まず `eval` しない。task file が読めることを確認し、全 worker に割り当てを送ってから監視する。送信の直後に `sent/pending` を記録する。非同期 extension 初期化、auth UI、timeout、pane read 不在、プロンプトの反映が未確認なら送信結果を `pending/unknown` のまま観測・待機し、同じ task を再送しない。auth/permission UI はユーザーの操作待ちとして表示し承認を代行しない。送信/応答の重複がないとpane/session表示で照合できた後だけ状態を進める。
 
-状態待ちには help で確認した `herdr agent wait <pane-or-agent> --timeout <milliseconds>`、出力待ちには `herdr pane wait-output <pane-id> --match ... --timeout <milliseconds>` を使う。既定の単回 timeout は15秒、上限30秒。timeout 後は pane / agent / process / cwd / session / diff を確認し台帳を更新する。続けて待つ前に他 worker の確認、レビュー、queue / 依存の整理、ブロッカー対応など管理作業を行い、timeout だけを繰り返さない。ユーザーが望む場合を除き長時間・無期限 wait を避ける。timeout は失敗・未送信の証拠ではなく、送信状態が不明なら再送しない。
+状態待ちには help で確認した `herdr agent wait <pane-or-agent> --timeout <milliseconds>`、出力待ちには `herdr pane wait-output <pane-id> --match ... --timeout <milliseconds>` を使う。既定の単回 timeout は15秒、上限30秒。timeout 後は pane / agent / process / cwd / session / diff を確認し台帳を更新する。続けて待つ前に他 worker の確認、レビュー、queue / 依存の整理、ブロッカー対応など管理作業を行い、timeout だけを繰り返さない。他にすることがなければ対象の状態・画面の観察と台帳更新を行い、前面で期限付き wait を再開する。ユーザーが完了までの遂行を求めたときは子の作業中に親の turn を終了せず、実行制限や本人の承認待ちなど継続できない場合は状態と次の確認手順を報告する。単回の長時間・無期限 wait は避ける。timeout は失敗・未送信の証拠ではなく、送信状態が不明なら再送しない。
 
 ## 進捗・復旧・レビュー
 
