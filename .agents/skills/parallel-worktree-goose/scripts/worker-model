@@ -30,9 +30,9 @@
 #
 # Tier file (user-owned, never linked by Nix; default ~/.config/goose/worker-tiers):
 #   # tier   provider       model
-#   cheap    home           local
 #   cheap    claude-acp     haiku
 #   cheap    chatgpt_codex  codex-cache:*-luna
+#   local    home           local
 #
 # model forms:
 #   <name>              passed to `goose --model` as is (prefer rolling aliases

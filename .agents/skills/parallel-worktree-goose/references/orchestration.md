@@ -28,7 +28,7 @@ CI と同等の軽量な検査が安全にローカルで実行できるなら�
 
 worker の model は tier で選ぶ。user の明示的 model override を最優先し、親の model は変更しない。
 
-- 既定は `cheap`。親の計画が浅い・判断や設計を要する task は `strong`。機械的で受け入れ条件を機械判定できる小 task だけ `local` にする。選んだ tier と理由を台帳の `launch_tier` に記録する。
+- 既定は `cheap`。親の計画が浅い・判断や設計を要する task は `strong`。`local` は、前提の文脈が要らず task file だけで完結し、受け入れ条件を機械判定できる最小限の task だけにする。選んだ tier と理由を台帳の `launch_tier` に記録する。
 - `~/.agents/skills/parallel-worktree-goose/scripts/worker-model --usage-url "${GOOSE_WORKER_USAGE_URL:-http://127.0.0.1:9477/usage.json}" --history "$history_file" <tier>` で候補を得る。history がなければ `--history` を省略する。exporter URL は環境変数で変更できるが、selector は認証なしの literal localhost HTTP のみ許し redirect / proxy / userinfo を使わない。
 - 親は dispatch 時に provider / model / UTC 起動時刻と状態を台帳に記録し、状態変化時に更新する。選択前に分かる worker 情報から、私有 task directory の通常ファイルに history JSON `{"workers":[{"provider":"…","model":"…","startedAt":"2026-01-01T00:00:00Z","state":"active"}]}` を作る。`state` は `active` / `done` / `failed`。不明・不完全な場合は history を省略して推測しない。台帳とは別形式なので同一 path をそのまま渡さない。自動で全 session を収集したものではなく、実際に集めた範囲を報告する。
 - 出力は TSV `tier provider model status note`。使用量と過去1時間の session 数・現在稼働数を加味した相対値は配分のための経験則で、消費予測ではない。同点は tier 表順。明示的に枠到達済みの候補は後回し。取得失敗・古い/欠けた情報は使用せず、使用量不可なら history、両方不可なら従来の表順。全候補 provider の使用量が揃わなければ使用量を一律に捨てる。各行の `note` と選択理由・時刻を台帳に残す。
@@ -36,7 +36,9 @@ worker の model は tier で選ぶ。user の明示的 model override を最優
 - 出力の先頭から `skip` を除く最初の候補を probe する。`ok` も probe が必要（列挙は応答できる証拠ではない）。probe が明示的に失敗したら、その attempt を記録して今回の同 tier 候補順で次へ進む。pending/unknown のときは次へ進まず、再送もしない。全候補が尽きたら停止して相談する。表にない model には切り替えない。
 - exit 2（tier 表または tier が未定義）なら、従来どおり既定の `gpt-6-luna` を使う。provider は設定中のものを help と起動画面で確認する。exit 1（全候補 skip）なら、理由を記録して相談する。
 - tier 表は user が所有する。親は編集しない。model が廃止されて失敗したら、該当行と失敗内容を user に示し、修正を依頼する。
-- `local`（自宅 LLM）は context が小さく、tool calling も弱い。`--no-profile` に必要最小限の builtin だけを付けて起動し、task file には前提をすべて書く。同時に動かす worker は、server が並列に処理できる数以下にする。
+- **`local`（自宅 LLM）は worktree や session を壊す・消すことがある。** 実装、調査、判断、Git / worktree / session / process の操作や削除、cleanup は任せない。起動前に、未 commit の変更や消えて困るものがない専用 worktree であることを確かめる。完了報告を信用せず、worktree・branch・他の session が残っているかを親が実状態で確認する。
+- `worker-model` は task の内容を判定しない。`cheap` など他の tier の候補に自宅 LLM が出ても、上の条件に合わない task では `skip` と同じ扱いで飛ばし、理由を台帳に残す。
+- `local` は context が小さく、tool calling も弱い。`--no-profile` に必要最小限の builtin だけを付けて起動し、task file には前提をすべて書く。同時に動かす worker は、server が並列に処理できる数以下にする。
 - 小さい model には明確な手順と停止条件を渡す。判断・設計が必要な task には能力に合う tier を選び、モデル名だけから能力を保証しない。
 
 実行時 `goose session --help` と `goose run --help` を別々に確認し、各 flag がその command で本当に使えるか確認する。環境/version によって `--no-profile` の有無が異なり得るため、記憶や他環境のhelpを流用しない。CLI flag の受理や静的 provider 名だけでは実際の利用可否・認証・能力は証明されない。不確実な場合も即停止とはせず、親は英数字とハイフンだけの安全な run/attempt 識別子を使い、台帳に事前記録した一意名（例 `probe-<run>-<attempt>`）の新しい probe session で最小 safe probe を一度実施する。installed `goose run --help` で確認できた `--interactive --no-profile --model <model> --name <probe-name> --text <fixed harmless prompt>` を用い、`--no-session` は使わず結果をsession historyとIDで追跡する。no-profileで既定 extension を起動せず、builtin/tool/credentialアクセスなしで定型の無害な応答だけを要求する。成功はその時点で応答可能な証拠に限り、task sessionの能力証明とはしない。auth UI / extension待ちなら pending として状態を観測し、再送しない。probe名/ID、model/provider、CLI構文、時刻、成功/失敗/保留、観測根拠を台帳に記録し、prompt/result にsecretsがないことを確認する。provider/model 非対応または明示エラーなら、今回の同 tier 候補順で次の候補だけに進む。表にない fallback model へ切り替えず、候補が尽きたら停止して相談する。
