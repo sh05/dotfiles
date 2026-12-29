@@ -1,29 +1,41 @@
 name: CI
+
 on:
   push:
     branches: [master, nix]
   pull_request:
     branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  tests:
+    name: Offline tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run offline tests
+        run: make ci-test
+
   check:
     name: Nix Flake Check
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-
+      - name: Verify runner architecture
+        run: test "$(uname -m)" = arm64
       - name: Install Nix
         uses: cachix/install-nix-action@v30
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
-
-      - name: Check flake
-        run: nix flake check
-
-      - name: Build all darwin configurations
-        run: |
-          for config in $(nix eval --json '.#darwinConfigurations' --apply 'builtins.attrNames' | jq -r '.[]'); do
-            echo "Building $config..."
-            nix build ".#darwinConfigurations.$config.system"
-          done
+      - name: Check flake and build Darwin configurations
+        run: make ci-nix
