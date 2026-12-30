@@ -208,7 +208,7 @@ Currently only `sh05MacminiM2` opts in. Everything below applies to that host; e
 
 ## CI
 
-`.github/workflows/ci.yml` validates the flake on push/PR. Renovate (`.github/renovate.json`) keeps flake inputs updated.
+`.github/workflows/ci.yml` runs offline tests on Linux and validates the flake on Apple Silicon macOS on push/PR. Locally, `make ci-test` runs offline tests for the CI entry point and worker-model selector; `make ci-nix` runs `nix flake check` (including shared defaults) and builds every declared Darwin system without activating it or writing a result link. The latter requires Apple Silicon macOS. CI does not compare shared defaults against `origin/master` or test activation; perform the additional checks above when relevant. Renovate (`.github/renovate.json`) keeps flake inputs updated.
 
 ## Gotchas for first-time bootstrap
 

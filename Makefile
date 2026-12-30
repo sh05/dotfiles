@@ -9,7 +9,7 @@ NIXNAME ?= $(shell cat $(HOST_FILE) 2>/dev/null)
 
 .DEFAULT_GOAL := help
 
-.PHONY: bootstrap switch update rollback check goose-check gc clean help
+.PHONY: bootstrap switch update rollback check ci-test ci-nix goose-check gc clean help
 
 bootstrap: ## Initial Nix-darwin setup (requires NIXNAME)
 	@if [ -z "$(NIXNAME)" ]; then \
@@ -47,6 +47,13 @@ rollback: ## Rollback to previous generation
 check: ## Check flake without applying
 	@echo "==> Checking flake..."
 	nix flake check
+
+ci-test: ## Run offline CI tests (macOS or Linux)
+	python3 scripts/test-ci-nix.py
+	python3 .agents/skills/parallel-worktree-goose/scripts/tests/test-worker-model
+
+ci-nix: ## Run CI's flake check and build every Darwin system (Apple Silicon macOS)
+	python3 scripts/ci-nix.py
 
 goose-check: ## Compare the pinned goose CLI against the block-goose cask
 	@cli=$$(goose --version 2>/dev/null | tr -d '[:space:]'); \
