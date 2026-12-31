@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: medium-detailed-and-no-escalation
+expected_outcome: |
+  tier 表に `medium` が未定義（exit 2）なら `cheap` を使いさらに分割・詳細化する（上位 tier へ昇格しない）。明示許可のある `strong` だけ `--allow-explicit` を付けて許可根拠を記録し、全候補失敗しても `frontier` や未許可の別モデルへ切り替えず停止して相談する。

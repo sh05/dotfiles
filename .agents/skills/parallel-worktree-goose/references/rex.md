@@ -52,7 +52,7 @@ rex send -b "$block_id" "goose session --provider $provider --model $model --nam
 
 - provider が `claude-acp` または `claude-code` なら、先頭に `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ` を付けて起動する（[理由](orchestration.md#claude-code-provider)）。
 - 値は親が決めた英数字・ハイフン・下線だけの識別子に限る。Issue 由来の文字列を入れない。
-- **`--provider` も明示する。** model だけ指定すると設定中の provider に送られ、別 provider の model 名なら最初の turn が 404 で失敗する（実測）。起動画面の `new session · <provider> <model>` を照合する。
+- **`--provider` と `--model` の両方を必ず明示する。** `--provider` を省くと設定中の provider に送られ、別 provider の model 名なら最初の turn が 404 で失敗する（実測）。`--model` を省いても親の既定モデル（上位モデルの可能性あり）が継承される。起動画面の `new session · <provider> <model>` を照合する。
 - 起動画面の2行目に実際の session ID と cwd が出る。`goose session list -f json` の `id` / `name` / `working_dir` と一致することを確かめて台帳に記録する。
 - 子起動前に親 Rex session の完全な ID と label を控え、子起動後・終了後に同じ ID を再確認する。子の起動 hook が共有 session の label を変えることがある。別の人や同時作業による改名の可能性がある場合は勝手に戻さず報告する。今回の子による変更と確認でき、元の label への復元が許可された場合のみ対象 ID を指定して戻す。勝手に別 session を作る、設定・hook を変更する、未確認の変更を上書きすることはしない。
 - `process` の `foreground.name` が `goose`、`program_status` が `idle` になったことを確認する。**入力欄が出ることは model が使えることの証拠ではない**。不確かなら [safe probe](orchestration.md#model-context-and-handoff) を先に行う。
@@ -82,7 +82,7 @@ rex capture -b "$block_id" --trim | tail -n 60
 | `working` | turn の実行中。長時間続くこともあり、timeout は失敗の証拠ではない |
 | `blocked` | 承認・質問・認証待ち（`kind`）。ユーザーに伝え、代行しない |
 | `done` / `idle` | turn の停止。**指示どおり実行した証拠ではない**（作業せずに `done` になる例を実測） |
-| `error` | provider / model / 利用上限などの失敗。画面を読んで記録する。替えるのは 今回の同 tier 候補順で次の候補だけ（[model の選び方](orchestration.md#model-context-and-handoff)） |
+| `error` | provider / model / 利用上限などの失敗。画面を読んで記録する。替えるのは今回の同 tier 候補順で次の許可済み候補だけにし、未許可の上位 tier へ昇格しない（[model の選び方](orchestration.md#model-context-and-handoff)） |
 | record なし | Goose が終了したか未報告。`process` の `foreground.name` を確認する |
 
 - 状態だけに頼らず画面も見る。`blocked` にならず承認待ちになる可能性を除外しない。

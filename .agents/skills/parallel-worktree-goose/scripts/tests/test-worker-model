@@ -235,5 +235,154 @@ class Tests(unittest.TestCase):
         self.assertEqual(lines[-1].split('\t')[3], 'skip')
         self.assertEqual(self.run_model('--usage-url', self.url, '--first', 'cheap').stdout, 'b\tmb\n')
 
+    def test_medium_tier_and_undefined_medium(self):
+        self.tiers.write_text('cheap a ma\nmedium a med-a\nmedium b med-b\n')
+        r = self.run_model('medium')
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, 'medium\ta\tmed-a\tunverified\t\nmedium\tb\tmed-b\tunverified\t\n')
+        self.assertEqual(self.run_model('--first', 'medium').stdout, 'a\tmed-a\n')
+        h = self.history([worker('a')])
+        r = self.run_model('--usage-url', self.url, '--history', h, '--first', 'medium')
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, 'b\tmed-b\n')
+        self.assertIn('usage=40%', r.stderr)
+        self.tiers.write_text('cheap a ma\n')
+        r = self.run_model('medium')
+        self.assertEqual(r.returncode, 2)
+
+    def test_builtin_gated_tiers_require_allow_explicit(self):
+        custom = self.root / 'custom_providers'
+        custom.mkdir(exist_ok=True)
+        (custom / 'a.json').write_text(json.dumps({'base_url': self.url.rsplit('/', 1)[0]}))
+        for tier in ('strong', 'frontier'):
+            self.tiers.write_text('%s a model-a\n%s b model-b\n' % (tier, tier))
+            before = Handler.calls
+            for extra in ([], ['--first'], ['--usage-url', self.url],
+                          ['--usage-url', self.url, '--first'],
+                          ['--usage-url', self.url, '--history', self.history([worker('a')])]):
+                r = self.run_model(*extra, tier)
+                self.assertEqual(r.returncode, 3, (tier, extra, r.stderr))
+                self.assertEqual(r.stdout, '')
+                self.assertIn('--allow-explicit', r.stderr)
+            self.assertEqual(Handler.calls, before)
+            # Even when the tier file is missing, built-in tiers gate with exit 3.
+            missing = self.root / 'missing-tiers'
+            r = subprocess.run([str(SCRIPT), '--file', str(missing), tier],
+                               capture_output=True, text=True, env=self.env, timeout=5)
+            self.assertEqual(r.returncode, 3)
+            self.assertEqual(r.stdout, '')
+            self.assertIn('--allow-explicit', r.stderr)
+            # With --allow-explicit, resolution and ranking work normally.
+            r = self.run_model('--allow-explicit', tier)
+            self.assertEqual(r.returncode, 0)
+            self.assertEqual(r.stdout.splitlines()[0].split('\t')[:4], [tier, 'a', 'model-a', 'ok'])
+            r = self.run_model('--allow-explicit', '--usage-url', self.url, '--first', tier)
+            self.assertEqual(r.returncode, 0)
+            self.assertEqual(r.stdout, 'b\tmodel-b\n')
+            # Undefined built-in tier with --allow-explicit exits 2.
+            self.tiers.write_text('cheap a model-a\n')
+            self.assertEqual(self.run_model('--allow-explicit', tier).returncode, 2)
+
+    def test_explicit_column_all_gated_and_mixed(self):
+        custom = self.root / 'custom_providers'
+        custom.mkdir(exist_ok=True)
+        (custom / 'a.json').write_text(json.dumps({'base_url': self.url.rsplit('/', 1)[0]}))
+        # Custom all-explicit tier exits 3 without network calls.
+        self.tiers.write_text('special a model-a explicit\nspecial b model-b explicit\n')
+        before = Handler.calls
+        for extra in ([], ['--first'], ['--usage-url', self.url],
+                      ['--usage-url', self.url, '--history', self.history([worker('a')])]):
+            r = self.run_model(*extra, 'special')
+            self.assertEqual(r.returncode, 3, (extra, r.stderr))
+            self.assertEqual(r.stdout, '')
+            self.assertIn('--allow-explicit', r.stderr)
+        self.assertEqual(Handler.calls, before)
+        r = self.run_model('--allow-explicit', 'special')
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(len(r.stdout.splitlines()), 2)
+
+        # Mixed tier: explicit-first + normal-second and normal-first + explicit-second.
+        for content in (
+            'mixed a model-a explicit\nmixed b model-b\n',
+            'mixed b model-b\nmixed a model-a explicit\n',
+        ):
+            self.tiers.write_text(content)
+            before = Handler.calls
+            r = self.run_model('mixed')
+            self.assertEqual(r.returncode, 0)
+            self.assertEqual(Handler.calls, before)
+            rows = [line.split('\t', 4) for line in r.stdout.splitlines()]
+            by_provider = {row[1]: row for row in rows}
+            self.assertEqual(by_provider['a'][3], 'skip')
+            self.assertEqual(by_provider['a'][4], 'requires explicit user permission (--allow-explicit)')
+            self.assertEqual(by_provider['b'][3], 'unverified')
+            r = self.run_model('--first', 'mixed')
+            self.assertEqual(r.returncode, 0)
+            self.assertEqual(r.stdout, 'b\tmodel-b\n')
+            # Ranking ignores the gated provider even if its usage would be lower.
+            Handler.body = json.dumps(metrics(1, 90)).encode()
+            r = self.run_model('--usage-url', self.url, '--first', 'mixed')
+            self.assertEqual(r.returncode, 0)
+            self.assertEqual(r.stdout, 'b\tmodel-b\n')
+            # With --allow-explicit, both candidates are eligible and ranked.
+            r = self.run_model('--allow-explicit', '--usage-url', self.url, '--first', 'mixed')
+            self.assertEqual(r.returncode, 0)
+            self.assertEqual(r.stdout, 'a\tmodel-a\n')
+        Handler.body = json.dumps(metrics()).encode()
+
+        # Mixed tier where normal row skips does NOT fall back to explicit row.
+        self.tiers.write_text('mixed a codex-cache:no-match\nmixed b model-b explicit\n')
+        r = self.run_model('mixed')
+        self.assertEqual(r.returncode, 1)
+        rows = [line.split('\t', 4) for line in r.stdout.splitlines()]
+        self.assertEqual(rows[1][3], 'skip')
+        self.assertEqual(rows[1][4], 'requires explicit user permission (--allow-explicit)')
+        self.assertEqual(self.run_model('--first', 'mixed').returncode, 1)
+
+    def test_inline_comments_fail_closed_policy_and_glob_safety(self):
+        # Inline # comments work on normal and explicit lines; no trailing newline works.
+        self.tiers.write_text(
+            'cheap a ma # default candidate\n'
+            'special b mb explicit # gated candidate'
+        )
+        r = self.run_model('cheap')
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, 'cheap\ta\tma\tunverified\t\n')
+        self.assertEqual(self.run_model('special').returncode, 3)
+        r = self.run_model('--allow-explicit', 'special')
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, 'special\tb\tmb\tunverified\t\n')
+
+        # Unknown 4th-column policy or extra 5th token fails closed even with --allow-explicit.
+        self.tiers.write_text(
+            'cheap a m1 explicitt\n'
+            'cheap a m2 explicit extra\n'
+            'cheap b m3\n'
+        )
+        for flags in ([], ['--allow-explicit']):
+            r = self.run_model(*flags, 'cheap')
+            self.assertEqual(r.returncode, 0)
+            rows = [line.split('\t', 4) for line in r.stdout.splitlines()]
+            self.assertEqual(rows[0][3], 'skip')
+            self.assertIn("unknown policy 'explicitt'", rows[0][4])
+            self.assertEqual(rows[1][3], 'skip')
+            self.assertEqual(rows[1][4], 'malformed line')
+            self.assertEqual(rows[2][3], 'unverified')
+            self.assertEqual(self.run_model(*flags, '--first', 'cheap').stdout, 'b\tm3\n')
+
+        # codex-cache glob is not shell-expanded against files in cwd.
+        (self.root / 'codex-cache:gpt-9-terra').write_text('decoy')
+        (self.root / 'models_cache.json').write_text(json.dumps({
+            'fetched_at': stamp(-60),
+            'models': [
+                {'visibility': 'list', 'upgrade': None, 'priority': 1, 'slug': 'gpt-6.1-terra'},
+            ],
+        }))
+        self.tiers.write_text('medium chatgpt_codex codex-cache:gpt-*-terra')
+        r = subprocess.run([str(SCRIPT), '--file', str(self.tiers), '--first', 'medium'],
+                           capture_output=True, text=True, env=self.env, cwd=str(self.root), timeout=5)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, 'chatgpt_codex\tgpt-6.1-terra\n')
+
 if __name__ == '__main__':
     unittest.main()
