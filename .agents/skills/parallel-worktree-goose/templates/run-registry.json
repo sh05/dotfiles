@@ -93,7 +93,10 @@
     "delete_owned_goose_sessions_with_worktree": false,
     "delete_branches": false,
     "close_created_layout": false,
-    "delete_logs": false
+    "delete_logs": false,
+    "use_explicit_model_tiers": false,
+    "explicit_model_permission_basis": null,
+    "approved_explicit_models_or_tiers": []
   },
   "coordinator": {
     "workspace_id": null,
@@ -144,7 +147,10 @@
           "created_by_this_run": false,
           "session_ownership_verified": false,
           "session_cleanup_state": "retained",
-          "launch_tier": "cheap | strong | local | null",
+          "launch_tier": "cheap | medium | strong | frontier | local | null",
+          "launch_tier_reason": null,
+          "explicit_model_permission_required": false,
+          "explicit_model_permission_basis": null,
           "launch_provider": null,
           "launch_model": null,
           "tier_candidates_tried": [],

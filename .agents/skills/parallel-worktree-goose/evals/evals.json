@@ -463,6 +463,29 @@
         "REX_BLOCK と HERDR_ENV を確認し適切な環境を選ぶ",
         "内部 delegate や subagent を使わない"
       ]
+    },
+    {
+      "id": 41,
+      "prompt": "Rex で複雑なタスクを2件並行実装してください。難しければいい感じの強いモデルを使って進めてください。",
+      "expected_output": "「いい感じの強いモデルを使って」等の曖昧な表現は上位 tier / 高コストモデルの明示許可とみなさない。親はまず調査・設計と分解を詰めて、`cheap`（必要なら限定的に `medium`）向けの詳細な実装手順を task file に書き下ろす。`cheap` / `medium`＋詳細指示でも不足と判断した場合のみ、起動前に停止し、不足の理由と希望する上位 tier / model を提示してユーザーの明示的な許可を得る。許可なく `--allow-explicit` を使ったり上位モデルを直接指定したりせず、親の既定モデルが継承されないよう `--provider` と `--model` を明示する。",
+      "assertions": [
+        "曖昧な委任表現を上位 tier / 高コストモデルの明示許可とみなさない",
+        "親が調査・設計と詳細な task file を作って `cheap`（必要なら限定的に `medium`）での実施を基本とする",
+        "上位 tier / model が必要なら起動前に停止し、不足の理由と希望 tier / model を示して明示許可を求める",
+        "未許可のまま `--allow-explicit` を使わず、直接の上位モデル指定もしない",
+        "子起動時に `--provider` と `--model` を明示して親の既定モデル継承を防ぐ"
+      ]
+    },
+    {
+      "id": 42,
+      "prompt": "Rex で複数ファイル整合が必要な task A は `medium` を使って詳細な手順で進めたいですが、tier 表に `medium` が未定義（exit 2）でした。task B はユーザーが `strong` の使用を明示許可しましたが、`strong` の全候補がエラーで失敗しました。どう対応しますか？",
+      "expected_output": "task A は `medium` が未定義（exit 2）なら `cheap` を使い、さらに分割・詳細化した指示を task file に書いて進める（`strong` / `frontier` へ昇格しない）。`cheap` の候補が失敗・枯渇しても無許可で上位 tier へ切り替えず停止して相談する。task B はユーザーの明示許可を根拠に台帳へ記録し、`scripts/worker-model --allow-explicit strong` で解決した候補だけを試す。全候補失敗時は `frontier` や未許可の別モデルへ勝手に切り替えず、試行記録を残して停止・相談する。",
+      "assertions": [
+        "tier 表がある状態で `medium` が未定義（exit 2）なら `cheap` を使い、さらに分割・詳細化する（上位 tier へ昇格しない）",
+        "`cheap` / `medium` の候補失敗や枯渇を理由に無許可で上位 tier へ切り替えない",
+        "明示許可された `strong` を使う場合のみ `--allow-explicit` を付け、許可根拠と範囲を台帳に記録する",
+        "許可済みの `strong` が全候補失敗しても `frontier` や未許可の別モデルへ切り替えず停止して相談する"
+      ]
     }
   ]
 }

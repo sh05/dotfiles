@@ -12,7 +12,7 @@ Goose hook の状態報告、named-agent の `agent prompt`、`agent wait` は�
 
 ## 計画・台帳・指示
 
-repo の指示、`git status --short --branch`、`git worktree list --porcelain` を確認する。依頼は受け入れ条件・変更範囲・検証単位に分解し、曖昧さ・依存・共通ファイルの競合を先に解決する。worktree 分離は意味的依存を解消しない。dispatch 前に、bounded outcome、明確な in-scope / out-of-scope、担当、依存と並列化根拠、worker/model 能力に合う測定可能な acceptance criteria、実行可能な検証と期待結果、停止・相談条件を task file に具体的に書く。抽象的な「良くする」「全部直す」、未確認のテスト環境、実行不能な要件は割り当てず、先に確認・分割・縮小する。独立 task は queue に置き、`max_workers` 以内で割り当てる。子は一度に一 task だけ行い、完了条件で停止して報告する。親が diff / test を確認してから次の task を新たに割り当てる。stacked PR では共通 base、依存順、各 PR base と統合後検証を記録し、base 更新 / rebase は許可を確認する。
+repo の指示、`git status --short --branch`、`git worktree list --porcelain` を確認する。依頼は受け入れ条件・変更範囲・検証単位に分解し、曖昧さ・依存・共通ファイルの競合を先に解決する。worktree 分離は意味的依存を解消しない。dispatch 前（特に `cheap` / `medium` に渡す前）に、親が調査・設計を完了させ、bounded outcome、明確な in-scope / out-of-scope、担当、依存と並列化根拠、具体的な対象ファイル / 関数 / シンボル、段階的な実装手順・不変条件・踏襲すべき既存パターン、worker/model 能力に合う測定可能な acceptance criteria、実行可能な検証コマンドと期待結果、停止・相談条件を task file に詳細に書く。浅い計画や抽象的な「良くする」「全部直す」、未確認のテスト環境、実行不能な要件は割り当てず、先に親が確認・設計・分割・縮小する。独立 task は queue に置き、`max_workers` 以内で割り当てる。子は一度に一 task だけ行い、完了条件で停止して報告する。親が diff / test を確認してから次の task を新たに割り当てる。stacked PR では共通 base、依存順、各 PR base と統合後検証を記録し、base 更新 / rebase は許可を確認する。
 
 台帳には queue、担当・状態・次の行動、固定 base SHA、task file、branch、worktree / workspace / pane / session ID、pane owner / cwd / foreground process、context checkpoint、検証結果を記す。cleanup は run の必須の計画・追跡工程として開始時に許可範囲を定義し、全 attempt / handoff / fork session、作成者、所有確認、状態、保存先、open PR、保持/削除予定と未確認事項を記録する。明確な一括依頼が含む操作は同じユーザー許可を対応する権限欄に記録し、範囲外の操作だけ未許可とする。停止・中断・失敗後も残資源の確認と cleanup 状態の記録を省略せず、未了なら明示する。これは coordinator の記録であり lock や live status ではない。常に実状態と照合する。
 
@@ -28,13 +28,20 @@ CI と同等の軽量な検査が安全にローカルで実行できるなら�
 
 worker の model は tier で選ぶ。user の明示的 model override を最優先し、親の model は変更しない。
 
-- 既定は `cheap`。親の計画が浅い・判断や設計を要する task は `strong`。`local` は、前提の文脈が要らず task file だけで完結し、受け入れ条件を機械判定できる最小限の task だけにする。選んだ tier と理由を台帳の `launch_tier` に記録する。
-- `~/.agents/skills/parallel-worktree-goose/scripts/worker-model --usage-url "${GOOSE_WORKER_USAGE_URL:-http://127.0.0.1:9477/usage.json}" --history "$history_file" <tier>` で候補を得る。history がなければ `--history` を省略する。exporter URL は環境変数で変更できるが、selector は認証なしの literal localhost HTTP のみ許し redirect / proxy / userinfo を使わない。
+- **`cheap`（既定・基本）:** ほとんどの実装・修正・テスト・ドキュメント作業の第一選択。親が設計と具体的な実装手順を詳細に task file へ書く。
+- **`medium`（たまに使う中位 tier）:** `cheap` 向けに分割・詳細化してもなお複数ファイル整合ややや複雑なロジックが要る限定的な task だけに使う。ここでも親が詳細な手順・制約を書く（既定にしない）。`cheap` で足りなかった理由を台帳の `launch_tier_reason` に記録する。
+- **`strong` / `frontier`（上位 tier）および上位・高コストモデルの直接指定:** **ユーザーの明示的な許可がある場合のみ使用可能。** 親の判断や計画の浅さ、曖昧な委任（「よしなに」「いい感じのモデルで」「必要なら強いモデルで」等）を根拠に選ばない。必要と判断したら起動前に停止し、`cheap` / `medium` ＋詳細指示では不足な理由と希望 tier / model を示して明示許可を得る。許可後のみ `scripts/worker-model --allow-explicit <tier>`（またはユーザーが明示指定した provider / model）を使い、許可根拠と許可範囲を台帳に記録する。許可なく `--allow-explicit` を使わない。
+- **`local`（自宅 LLM）:** 前提の文脈が要らず task file だけで完結し、受け入れ条件を機械判定できる最小限の task だけにする。
+- 選んだ tier と理由を台帳の `launch_tier` / `launch_tier_reason` に記録する。上位 tier / model を要するときは `explicit_model_permission_required` / `explicit_model_permission_basis` と `permissions.use_explicit_model_tiers` / `permissions.explicit_model_permission_basis` / `permissions.approved_explicit_models_or_tiers` も記録する。
+- `~/.agents/skills/parallel-worktree-goose/scripts/worker-model --usage-url "${GOOSE_WORKER_USAGE_URL:-http://127.0.0.1:9477/usage.json}" --history "$history_file" <tier>` で候補を得る（明示許可を得た上位 tier / `explicit` 行を使うときだけ `--allow-explicit` を付ける）。history がなければ `--history` を省略する。exporter URL は環境変数で変更できるが、selector は認証なしの literal localhost HTTP のみ許し redirect / proxy / userinfo を使わない。
 - 親は dispatch 時に provider / model / UTC 起動時刻と状態を台帳に記録し、状態変化時に更新する。選択前に分かる worker 情報から、私有 task directory の通常ファイルに history JSON `{"workers":[{"provider":"…","model":"…","startedAt":"2026-01-01T00:00:00Z","state":"active"}]}` を作る。`state` は `active` / `done` / `failed`。不明・不完全な場合は history を省略して推測しない。台帳とは別形式なので同一 path をそのまま渡さない。自動で全 session を収集したものではなく、実際に集めた範囲を報告する。
 - 出力は TSV `tier provider model status note`。使用量と過去1時間の session 数・現在稼働数を加味した相対値は配分のための経験則で、消費予測ではない。同点は tier 表順。明示的に枠到達済みの候補は後回し。取得失敗・古い/欠けた情報は使用せず、使用量不可なら history、両方不可なら従来の表順。全候補 provider の使用量が揃わなければ使用量を一律に捨てる。各行の `note` と選択理由・時刻を台帳に残す。
-- `status` は `ok`（custom provider の endpoint がその model を列挙した）、`unverified`（解決できたが応答可否は未確認）、`skip`（到達不能・解決不能）。selector は prompt を送らず認証情報も読まないが、従来どおり user の custom provider の model endpoint へ照会する。実行前に意図された endpoint と接続権限を確認する。
-- 出力の先頭から `skip` を除く最初の候補を probe する。`ok` も probe が必要（列挙は応答できる証拠ではない）。probe が明示的に失敗したら、その attempt を記録して今回の同 tier 候補順で次へ進む。pending/unknown のときは次へ進まず、再送もしない。全候補が尽きたら停止して相談する。表にない model には切り替えない。
-- exit 2（tier 表または tier が未定義）なら、従来どおり既定の `gpt-6-luna` を使う。provider は設定中のものを help と起動画面で確認する。exit 1（全候補 skip）なら、理由を記録して相談する。
+- `status` は `ok`（custom provider の endpoint がその model を列挙した）、`unverified`（解決できたが応答可否は未確認）、`skip`（到達不能・解決不能・未許可の `explicit` 行・不明な policy 等）。selector は prompt を送らず認証情報も読まないが、従来どおり user の custom provider の model endpoint へ照会する（ただし未許可の `strong` / `frontier` や全行 `explicit` の tier は照会せずに exit 3）。実行前に意図された endpoint と接続権限を確認する。
+- 出力の先頭から `skip` を除く最初の候補を probe する。`ok` も probe が必要（列挙は応答できる証拠ではない）。probe が明示的に失敗したら、その attempt を記録して今回の同 tier 候補順で次へ進む。pending/unknown のときは次へ進まず、再送もしない。全適格候補が尽きたら停止して相談する。`cheap` / `medium` の失敗や枠到達を理由に無許可で上位 tier や表にない model へ切り替えず、許可済みの上位 tier / model が失敗しても未許可の別モデルやさらに上位の tier（例: `strong` 許可から `frontier` へ）へ切り替えない。
+- exit code の扱い:
+  - exit 3: 明示的なユーザー許可が必要。停止してユーザーに確認し、無断で `--allow-explicit` を付けない。
+  - exit 2: tier 表自体がない host では、`cheap`（および `medium` 希望時）は従来どおり既定の `gpt-6-luna` を使い、provider は設定中のものを help と起動画面で確認する。明示許可済みの `strong` / `frontier` は黙って別モデルに置き換えず確認する。tier 表はあるが `medium` が未定義なら `cheap` を使い（さらに分割・詳細化）、`strong` / `frontier` へ昇格しない。tier 表はあるが明示許可済みの上位 tier が未定義なら停止して相談する。
+  - exit 1（全適格候補 skip）: 理由を記録して相談する。`cheap` / `medium` の候補が尽きても無許可で上位 tier へ昇格しない。
 - tier 表は user が所有する。親は編集しない。model が廃止されて失敗したら、該当行と失敗内容を user に示し、修正を依頼する。
 - **`local`（自宅 LLM）は worktree や session を壊す・消すことがある。** 実装、調査、判断、Git / worktree / session / process の操作や削除、cleanup は任せない。起動前に、未 commit の変更や消えて困るものがない専用 worktree であることを確かめる。完了報告を信用せず、worktree・branch・他の session が残っているかを親が実状態で確認する。
 - `worker-model` は task の内容を判定しない。`cheap` など他の tier の候補に自宅 LLM が出ても、上の条件に合わない task では `skip` と同じ扱いで飛ばし、理由を台帳に残す。
@@ -87,7 +94,7 @@ herdr worktree create \
 
 ## Goose 起動・指示送信
 
-専用 root pane の cwd・owner・foreground が一致し、shell の通常入力待ちであることを確認してから、help に沿って一意の名前と確認済み model を指定して Goose session を起動する。既定は上記の usage / history を指定した `worker-model` で選んだ `cheap` の候補の `goose session --provider <provider> --model <model> --name <unique-name>`（tier 表がなければ `--model gpt-6-luna`）。user 明示 override があればそれを使う。設定中の provider が model と合わないと最初の turn が失敗するため、help で確認した `--provider` で対応する provider も明示する。provider/model の利用可否が確証できなければ、dispatch 前に `probe-<run>-<attempt>` のような名前で最小 safe probe を一度行い、ID/state/evidence を台帳へ記録する。実際の利用 model、provider、CLI flags を照合し、認証/UI・extension 初期化が非同期なら `pending/unknown` として待つ。送信結果不明やauth待ちでは同じprobe/taskを再送しない。明示エラー時は失敗attemptを記録し、今回の同 tier 候補順で次の候補があればそれを probe する。なければ停止する。task用sessionはprobe成功・必要能力確認の後に別途起動する。実環境 help で引数構文を再確認し、trust / permission UI を承認せず、`--trust-repository` を付けない。
+専用 root pane の cwd・owner・foreground が一致し、shell の通常入力待ちであることを確認してから、help に沿って一意の名前と確認済み model を指定して Goose session を起動する。既定は上記の usage / history を指定した `worker-model` で選んだ `cheap`（限定的に `medium`、ユーザー明示許可時のみ `--allow-explicit` を付けた上位 tier / 明示 override）の候補の `goose session --provider <provider> --model <model> --name <unique-name>`（tier 表自体がなければ `cheap` / `medium` 希望時に `--model gpt-6-luna`）。user 明示 override があればそれを使う。親 session が上位モデルで動いていることが多いため、`--provider` と `--model` の両方を必ず明示し、省略して親の既定モデルを継承させない（設定中の provider が model と合わない場合も最初の turn が失敗する）。provider/model の利用可否が確証できなければ、dispatch 前に `probe-<run>-<attempt>` のような名前で最小 safe probe を一度行い、ID/state/evidence を台帳へ記録する。実際の利用 model、provider、CLI flags を照合し、認証/UI・extension 初期化が非同期なら `pending/unknown` として待つ。送信結果不明やauth待ちでは同じprobe/taskを再送しない。明示エラー時は失敗attemptを記録し、今回の同 tier 候補順で次の許可済み候補があればそれを probe する。なければ停止する（無許可で上位 tier へ昇格しない）。task用sessionはprobe成功・必要能力確認の後に別途起動する。実環境 help で引数構文を再確認し、trust / permission UI を承認せず、`--trust-repository` を付けない。
 
 起動後、hook が提供する pane の session ID または session 一覧・session 内表示を確認し、名前、worktree の実パス、pane、開始時刻と照合して、観測した実 ID を worktree / workspace / pane とともに親の台帳へ永続記録する。ID の取得・所有の照合ができなければ未知と記録して停止・相談する。名前や cwd だけで他 session を削除対象にしない。同じ worktree で handoff / fork により新 session を作ったときも、作成した全 session ID と所有を attempts に記録し、旧 session を上書きしない。
 

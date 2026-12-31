@@ -1,8 +1,20 @@
 #!/usr/bin/env bash
-# Resolve a worker tier (cheap / strong / local ...) to Goose provider + model
-# candidates, in the order the user listed them in their tier file.
+# Resolve a worker tier (cheap / medium / strong / frontier / local ...) to Goose
+# provider + model candidates, in the order the user listed them in their tier file.
 #
-#   worker-model [--first] [--file PATH] [--usage-url URL] [--history PATH] TIER
+#   worker-model [--first] [--allow-explicit] [--file PATH] [--usage-url URL] [--history PATH] TIER
+#
+# Gating policy:
+#   `strong` and `frontier` tiers (and any candidate with 4th column `explicit`)
+#   require `--allow-explicit`, which may only be passed after explicit user
+#   permission. Without `--allow-explicit`, built-in gated tiers (`strong`,
+#   `frontier`) and tiers whose candidates are all `explicit`-gated exit 3
+#   without querying custom endpoints or `--usage-url`. In a mixed tier,
+#   `explicit` rows are emitted as `skip` with note
+#   `requires explicit user permission (--allow-explicit)` and excluded from
+#   selection/ranking. Inline `#` comments are stripped before parsing fields;
+#   unknown 4th-column policy tokens or extra 5th+ tokens fail closed as `skip`
+#   (`unknown policy ...` / `malformed line`).
 #
 # Optional ranking is opt-in, and does not override an explicit user model.
 # --usage-url accepts HTTP on literal 127.0.0.1 or [::1] only; no redirects,
@@ -29,10 +41,15 @@
 # their configured network access; the loopback restriction is for usage-url.
 #
 # Tier file (user-owned, never linked by Nix; default ~/.config/goose/worker-tiers):
-#   # tier   provider       model
-#   cheap    claude-acp     haiku
-#   cheap    chatgpt_codex  codex-cache:*-luna
-#   local    home           local
+#   # tier     provider       model                    [policy]
+#   cheap      chatgpt_codex  codex-cache:gpt-*-luna
+#   cheap      claude-acp     haiku
+#   medium     chatgpt_codex  codex-cache:gpt-*-terra
+#   strong     chatgpt_codex  codex-cache:gpt-*-sol    explicit
+#   strong     claude-acp     sonnet                   explicit
+#   frontier   chatgpt_codex  codex-cache:gpt-*-astra  explicit
+#   frontier   claude-acp     opus                     explicit
+#   local      home           local
 #
 # model forms:
 #   <name>              passed to `goose --model` as is (prefer rolling aliases
@@ -43,20 +60,23 @@
 # Output: one TSV line per candidate: tier provider model status note
 #   status ok          endpoint answered and lists the model (custom providers)
 #          unverified  resolved, but only a safe probe can show it works
-#          skip        unreachable / unresolvable; note says why
+#          skip        unreachable / unresolvable / gated; note says why
 # --first prints "provider<TAB>model" of the first non-skip candidate.
 #
-# Exit: 0 found, 1 every candidate skipped, 2 no tier file or tier not defined
-# (the skill then falls back to its legacy default), 64 usage error.
+# Exit: 0 found, 1 every eligible candidate skipped, 2 no tier file or tier not
+# defined (the skill then falls back to its legacy default for cheap/medium),
+# 3 explicit user permission required (--allow-explicit), 64 usage error.
 # Nothing here sends a prompt, reads credentials or changes any config.
 set -euo pipefail
 
 file="${GOOSE_WORKER_TIERS:-$HOME/.config/goose/worker-tiers}"
 first=0
+allow_explicit=0
 usage_url="" history="" ranking=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --first) first=1; shift ;;
+    --allow-explicit) allow_explicit=1; shift ;;
     --file) [ $# -ge 2 ] || exit 64; file="$2"; shift 2 ;;
     --usage-url) [ $# -ge 2 ] || exit 64; usage_url="$2"; ranking=1; shift 2 ;;
     --history) [ $# -ge 2 ] || exit 64; history="$2"; ranking=1; shift 2 ;;
@@ -66,15 +86,27 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-[ $# -eq 1 ] || { echo "usage: worker-model [--first] [--file PATH] TIER" >&2; exit 64; }
+[ $# -eq 1 ] || { echo "usage: worker-model [--first] [--allow-explicit] [--file PATH] [--usage-url URL] [--history PATH] TIER" >&2; exit 64; }
 tier="$1"
+
+case "$tier" in
+  strong|frontier)
+    if [ "$allow_explicit" != 1 ]; then
+      echo "worker-model: tier '$tier' requires explicit user permission; re-run with --allow-explicit only after explicit user approval" >&2
+      exit 3
+    fi ;;
+esac
 
 if [ "$ranking" = 1 ]; then
   # Reuse the legacy resolver, including its custom-provider probes.
   tmp=$(mktemp) || exit 1
   trap 'rm -f "$tmp"' EXIT
   rc=0
-  "$0" --file "$file" "$tier" >"$tmp" || rc=$?
+  resolver_args=(--file "$file")
+  if [ "$allow_explicit" = 1 ]; then
+    resolver_args+=(--allow-explicit)
+  fi
+  "$0" "${resolver_args[@]}" "$tier" >"$tmp" || rc=$?
   [ "$rc" = 0 ] || [ "$rc" = 1 ] || exit "$rc"
   python3 - "$tmp" "$usage_url" "$history" "$first" <<'PYRANK'
 import datetime as dt
@@ -308,14 +340,63 @@ check_custom() { # provider model -> "status<TAB>note"
   rm -f "$body"
 }
 
-found=0 any=0
-while read -r t provider model _; do
+found=0 any=0 blocked=0 unblocked=0
+buffered_count=0
+buffered_p=()
+buffered_m=()
+buffered_n=()
+
+emit_skip() { # provider model note
+  if [ "$first" = 1 ]; then
+    printf 'worker-model: skip %s %s: %s\n' "$1" "$2" "$3" >&2
+  else
+    printf '%s\t%s\t%s\tskip\t%s\n' "$tier" "$1" "$2" "$3"
+  fi
+}
+
+flush_buffered_skips() {
+  local i=0
+  while [ "$i" -lt "$buffered_count" ]; do
+    emit_skip "${buffered_p[$i]}" "${buffered_m[$i]}" "${buffered_n[$i]}"
+    i=$((i + 1))
+  done
+  buffered_count=0
+}
+
+while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+  line="${raw_line%%#*}"
+  t="" provider="" model="" policy="" extra=""
+  read -r t provider model policy extra <<< "$line" || true
   case "$t" in ''|\#*) continue ;; esac
   [ "$t" = "$tier" ] || continue
   any=1
-  if [ -z "${provider:-}" ] || [ -z "${model:-}" ]; then
-    printf '%s\t%s\t%s\tskip\tmalformed line\n' "$tier" "${provider:--}" "${model:--}"; continue
+  if [ -z "$provider" ] || [ -z "$model" ] || [ -n "$extra" ]; then
+    unblocked=1
+    flush_buffered_skips
+    emit_skip "${provider:--}" "${model:--}" "malformed line"
+    continue
   fi
+  if [ -n "$policy" ] && [ "$policy" != "explicit" ]; then
+    unblocked=1
+    flush_buffered_skips
+    emit_skip "$provider" "$model" "unknown policy '$policy'"
+    continue
+  fi
+  if [ "$policy" = "explicit" ] && [ "$allow_explicit" != 1 ]; then
+    blocked=1
+    note="requires explicit user permission (--allow-explicit)"
+    if [ "$unblocked" = 0 ]; then
+      buffered_p[$buffered_count]="$provider"
+      buffered_m[$buffered_count]="$model"
+      buffered_n[$buffered_count]="$note"
+      buffered_count=$((buffered_count + 1))
+    else
+      emit_skip "$provider" "$model" "$note"
+    fi
+    continue
+  fi
+  unblocked=1
+  flush_buffered_skips
   status=unverified note=""
   case "$model" in
     codex-cache:*)
@@ -335,7 +416,7 @@ while read -r t provider model _; do
   fi
   if [ "$first" = 1 ]; then
     if [ "$status" != skip ]; then printf '%s\t%s\n' "$provider" "$model"; exit 0; fi
-    printf 'worker-model: skip %s %s: %s\n' "$provider" "$model" "$note" >&2
+    emit_skip "$provider" "$model" "$note"
   else
     printf '%s\t%s\t%s\t%s\t%s\n' "$tier" "$provider" "$model" "$status" "$note"
   fi
@@ -343,4 +424,8 @@ while read -r t provider model _; do
 done < "$file"
 
 [ "$any" = 1 ] || { echo "worker-model: tier '$tier' is not defined in $file" >&2; exit 2; }
+if [ "$blocked" = 1 ] && [ "$unblocked" = 0 ]; then
+  echo "worker-model: tier '$tier' requires explicit user permission; re-run with --allow-explicit only after explicit user approval" >&2
+  exit 3
+fi
 [ "$found" = 1 ] || exit 1
