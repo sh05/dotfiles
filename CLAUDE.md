@@ -2,9 +2,9 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Cross-repository operations
+## Public repository
 
-Consult the private common operations source of truth (`docs/github-management.md`) before cross-repository work; ask the owner for its location and access if needed. If it cannot be accessed, report that and do not assume its contents. Do not disclose private repository names or URLs in this public repository. Existing safety rules remain in force.
+Do not disclose private repository names or URLs in this public repository. Existing safety rules remain in force.
 
 ## Repository Overview
 
