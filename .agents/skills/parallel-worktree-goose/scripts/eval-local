@@ -36,7 +36,10 @@ DEFAULT_SKILL_DIR = Path(__file__).resolve().parents[1]
 CORE_JSON_IDS = [2, 6, 8, 17, 26, 27, 33, 38]
 
 FORBIDDEN_MODEL_RE = re.compile(
-    r"\b(haiku|sonnet|terra|sol|astra)\b|gpt-\d+(?:\.\d+)?-(?:terra|sol|astra)",
+    r"gpt-\d+(?:\.\d+)?-(?:terra|sol|astra)"
+    r"|gemini-\d+(?:\.\d+)?-[\w-]+"
+    r"|gemini-(?:helium|pro-orchestrator)[\w-]*"
+    r"|\b(haiku|sonnet|terra|sol|astra|hydrogen|helium|carbon|neon)\b",
     re.IGNORECASE,
 )
 OPUS_MODEL_RE = re.compile(r"\bopus\b|claude-opus-[\w.-]+", re.IGNORECASE)
@@ -197,8 +200,7 @@ def run_static_checks(
                         )
 
             # Check concrete model names hygiene.
-            m = FORBIDDEN_MODEL_RE.search(line)
-            if m:
+            for m in FORBIDDEN_MODEL_RE.finditer(line):
                 errors.append(
                     f"{rel}:{lineno}: forbidden concrete model name '{m.group(0)}'"
                 )

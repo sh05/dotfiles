@@ -384,5 +384,119 @@ class Tests(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertEqual(r.stdout, 'chatgpt_codex\tgpt-6.1-terra\n')
 
+    def test_agy_provider_presence_and_missing_skip(self):
+        self.tiers.write_text('cheap agy gemini-4-hydrogen-medium\ncheap claude-acp haiku\n')
+        missing_env = dict(self.env, AGY_BIN='/nonexistent/agy')
+        r = subprocess.run([str(SCRIPT), '--file', str(self.tiers), 'cheap'],
+                           capture_output=True, text=True, env=missing_env, timeout=5)
+        self.assertEqual(r.returncode, 0)
+        rows = [line.split('\t', 4) for line in r.stdout.splitlines()]
+        self.assertEqual(rows[0][1:5], ['agy', 'gemini-4-hydrogen-medium', 'skip', 'agy command not found in PATH'])
+        self.assertEqual(rows[1][1:4], ['claude-acp', 'haiku', 'unverified'])
+        r_first = subprocess.run([str(SCRIPT), '--file', str(self.tiers), '--first', 'cheap'],
+                                 capture_output=True, text=True, env=missing_env, timeout=5)
+        self.assertEqual(r_first.returncode, 0)
+        self.assertEqual(r_first.stdout, 'claude-acp\thaiku\n')
+
+        self.tiers.write_text('cheap agy gemini-4-hydrogen-medium\n')
+        r_none = subprocess.run([str(SCRIPT), '--file', str(self.tiers), '--first', 'cheap'],
+                                capture_output=True, text=True, env=missing_env, timeout=5)
+        self.assertEqual(r_none.returncode, 1)
+
+        present_env = dict(self.env, AGY_BIN='/bin/sh')
+        r_ok = subprocess.run([str(SCRIPT), '--file', str(self.tiers), '--first', 'cheap'],
+                              capture_output=True, text=True, env=present_env, timeout=5)
+        self.assertEqual(r_ok.returncode, 0)
+        self.assertEqual(r_ok.stdout, 'agy\tgemini-4-hydrogen-medium\n')
+
+    def test_google_split_windows_and_idle_resets_at(self):
+        def make_exporter(gemini_pct=11.5, partner_pct=0.0, partner_resets=None):
+            return {
+                'generatedAt': stamp(-1),
+                'providers': [
+                    {
+                        'id': 'chatgpt', 'status': 'ok', 'fetchedAt': stamp(-1), 'limitReached': False,
+                        'windows': [
+                            {'label': '5時間', 'windowSeconds': 18000, 'usedPercent': 21.0, 'resetsAt': stamp(3600)},
+                            {'label': '週間', 'windowSeconds': 604800, 'usedPercent': 26.0, 'resetsAt': stamp(604800)},
+                        ],
+                    },
+                    {
+                        'id': 'claude', 'status': 'ok', 'fetchedAt': stamp(-1), 'limitReached': False,
+                        'windows': [
+                            {'label': '5時間', 'windowSeconds': 18000, 'usedPercent': 76.0, 'resetsAt': stamp(3600)},
+                            {'label': '週間', 'windowSeconds': 604800, 'usedPercent': 20.0, 'resetsAt': stamp(604800)},
+                        ],
+                    },
+                    {
+                        'id': 'google', 'status': 'ok', 'fetchedAt': stamp(-1), 'limitReached': False,
+                        'windows': [
+                            {'label': 'Gemini Models · 5時間', 'windowSeconds': 18000,
+                             'usedPercent': gemini_pct, 'resetsAt': stamp(3600)},
+                            {'label': 'Claude and GPT models · 5時間', 'windowSeconds': 18000,
+                             'usedPercent': partner_pct, 'resetsAt': partner_resets},
+                            {'label': 'Gemini Models · 週間', 'windowSeconds': 604800,
+                             'usedPercent': 3.0, 'resetsAt': stamp(604800)},
+                            {'label': 'Claude and GPT models · 週間', 'windowSeconds': 604800,
+                             'usedPercent': 0.0, 'resetsAt': None},
+                        ],
+                    },
+                ],
+            }
+
+        present_env = dict(self.env, AGY_BIN='/bin/sh')
+        Handler.body = json.dumps(make_exporter()).encode()
+        self.tiers.write_text(
+            'cheap chatgpt_codex gpt-6-luna\n'
+            'cheap claude-acp haiku\n'
+            'cheap agy gemini-4-hydrogen-medium\n'
+            'strong claude-acp sonnet explicit\n'
+            'strong agy claude-sonnet-5-5-medium explicit\n'
+        )
+        r = subprocess.run([str(SCRIPT), '--file', str(self.tiers), '--usage-url', self.url, 'cheap'],
+                           capture_output=True, text=True, env=present_env, timeout=5)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        self.assertEqual([l.split('\t')[1] for l in lines], ['agy', 'chatgpt_codex', 'claude-acp'])
+        self.assertIn('usage=11.5%', lines[0])
+        self.assertIn('usage=21.0%', lines[1])
+        self.assertIn('usage=76.0%', lines[2])
+
+        # Partner model matches Claude/GPT pool (0.0%, resetsAt=null allowed when 0).
+        rs = subprocess.run(
+            [str(SCRIPT), '--file', str(self.tiers), '--allow-explicit', '--usage-url', self.url, 'strong'],
+            capture_output=True, text=True, env=present_env, timeout=5,
+        )
+        self.assertEqual(rs.returncode, 0, rs.stderr)
+        slines = rs.stdout.splitlines()
+        self.assertEqual([l.split('\t')[1] for l in slines], ['agy', 'claude-acp'])
+        self.assertIn('usage=0.0%', slines[0])
+
+        # Non-zero usedPercent with resetsAt=null fails closed (no usage ranking).
+        Handler.body = json.dumps(make_exporter(partner_pct=10.0, partner_resets=None)).encode()
+        rb = subprocess.run(
+            [str(SCRIPT), '--file', str(self.tiers), '--allow-explicit', '--usage-url', self.url, 'strong'],
+            capture_output=True, text=True, env=present_env, timeout=5,
+        )
+        self.assertEqual(rb.returncode, 0)
+        self.assertEqual([l.split('\t')[1] for l in rb.stdout.splitlines()], ['claude-acp', 'agy'])
+        self.assertFalse(any('usage=' in l for l in rb.stdout.splitlines()))
+        h = self.history([worker('claude-acp')])
+        rbh = subprocess.run(
+            [str(SCRIPT), '--file', str(self.tiers), '--allow-explicit', '--usage-url', self.url, '--history', h, 'strong'],
+            capture_output=True, text=True, env=present_env, timeout=5,
+        )
+        self.assertEqual(rbh.returncode, 0)
+        self.assertTrue(all('usage=unavailable' in l for l in rbh.stdout.splitlines()))
+
+        # Ambiguous model name against split google windows fails closed (no usage ranking).
+        Handler.body = json.dumps(make_exporter()).encode()
+        self.tiers.write_text('cheap agy mystery-model\ncheap chatgpt_codex gpt-6-luna\n')
+        ru = subprocess.run([str(SCRIPT), '--file', str(self.tiers), '--usage-url', self.url, 'cheap'],
+                            capture_output=True, text=True, env=present_env, timeout=5)
+        self.assertEqual(ru.returncode, 0)
+        self.assertEqual([l.split('\t')[1] for l in ru.stdout.splitlines()], ['agy', 'chatgpt_codex'])
+        self.assertFalse(any('usage=' in l for l in ru.stdout.splitlines()))
+
 if __name__ == '__main__':
     unittest.main()

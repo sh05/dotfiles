@@ -40,18 +40,24 @@ rex block call -b "$block_id" process | jq '.foreground | {pid, name, cwd}'
 - **存在しない `-c` はエラーにならず home directory で起動する**（実測）。`foreground.cwd` が worktree 実 path（macOS は `pwd -P`）と一致するまで何も送らない。
 - 2 操作は非原子。片方失敗時は成功済み資源を台帳記録し相談。timeout 時は `rex window ls --json` を確認する。Git root / HEAD / branch / dirty state も照合する。
 
-## Goose の起動
+## Worker（Goose / agy）の起動
 
 shell の入力待ちを `rex capture` で確認してから起動する（終了後に shell を残すため window program として直接起動しない）。
 
 ```bash
+# Goose worker
 rex send -b "$block_id" "goose session --provider $provider --model $model --name $session_name" &&
+  rex send-key -b "$block_id" enter
+
+# agy worker（provider = agy。専用・clean 確認済み worktree のみ。probe では --dangerously-skip-permissions なし）
+rex send -b "$block_id" "agy --dangerously-skip-permissions --model $model" &&
   rex send-key -b "$block_id" enter
 ```
 
 - `claude-acp` / `claude-code` は先頭に `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ` を付ける（[理由](orchestration.md#claude-code-provider)）。
+- `agy` の safe probe・監視・cleanup の詳細は [orchestration.md](orchestration.md#antigravity-cli-agy-worker)。`agy` では `program_status`（OSC 7501）を前提にせず、`rex capture`・`process`・`git diff` で確認する。
 - 値は英数字・ハイフン・下線のみ（Issue 由来文字列は禁止）。
-- **`--provider` と `--model` の両方を必ず明示**（`--provider` 省略で 404、`--model` 省略で親既定モデル継承）。起動画面の `new session · <provider> <model>` を照合する。
+- **`--provider` と `--model` の両方を必ず明示**（`agy` も `--model` 省略禁止。省略すると親既定モデル継承や 404 の原因になる）。Goose は起動画面の `new session · <provider> <model>` を照合する。
 - 起動画面 2 行目の session ID / cwd が `goose session list -f json` と一致することを確認して台帳記録する。
 - 親 Rex session の ID / label を起動前に控え、起動後・終了後に再確認する。子の hook が共有 session の label を変えることがあるため、無断で戻さず今回の子による変更と確認・復元許可がある場合のみ ID 指定で戻す。
 - `foreground.name` が `goose`、`program_status` が `idle` でも model 応答可否は未証明。不確かなら先に [safe probe](orchestration.md#model-context-and-handoff) を行う。
@@ -96,9 +102,9 @@ rex capture -b "$block_id" --trim | tail -n 60
 
 [orchestration.md の Cleanup](orchestration.md#cleanup) の許可・所有・差分保全条件を満たしてから順に実行する。
 
-1. Goose を `/exit` で終了し、`foreground.name` が shell に戻り子 process がないことを確認。
+1. Goose / `agy` を `/exit` で終了し、`foreground.name` が shell に戻り子 process がないことを確認。
 2. 差分・untracked・ignored を再確認し `git worktree remove "$worktree"`（拒否されたら停止・相談、`--force` を自動で足さない）。
 3. `git worktree list --porcelain` で削除確認後、この run が作った window だけ `rex window close "$window_id"`（手順 1 より前に閉じない。許可なしなら残す）。
-4. 確認済み ID ごとに `goose session remove --session-id <ID>`（対話確認はユーザーへ）。
+4. Goose worker のみ、確認済み ID ごとに `goose session remove --session-id <ID>`（対話確認はユーザーへ。`agy` worker には実行しない）。
 
 親 window・既存 window / session・所有不明 block は閉じない。`rex kill` はこの run 作成の session かつ終了許可時のみ。

@@ -77,7 +77,7 @@ context meter が見える場合だけ usage を報告し、見えなければ�
 
 1. 最初に worktree 実パス・branch・HEAD と repo の `AGENTS.md` 等を照合する。不一致なら編集せず報告。
 2. 担当範囲だけを変更し、共有 Git / 認証 / Goose / Herdr / Rex 設定は変更しない。
-3. 時間のかかるコマンドも前面で実行する。background 実行・通知待ち・自動再開・内部 subagent（`delegate` / Agent / Task 等）・子 Goose・追加 pane / window / 分割は使わない。
+3. 時間のかかるコマンドも前面で実行する。background 実行・通知待ち・自動再開・内部 subagent（Goose `delegate` / `agy` `invoke_subagent`・`swarm`・`run_workflow` / Claude Code Agent・Task 等）・子 Goose・追加 pane / window / 分割は使わない。
 4. 承認 UI・追加権限・外部副作用が必要なら迂回せずブロッカー報告する。
 5. 他タスク着手、指示ファイル / 台帳の編集、重複指示の無視はしない（重複を報告し停止）。
 6. `git add .` を使わず自分の差分だけ確認する。commit は許可時のみ、push / merge / cleanup はしない。

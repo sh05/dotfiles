@@ -9,11 +9,11 @@ description: >-
 
 # parallel-worktree-goose
 
-並行 Goose 作業が依頼・適切な場合、または Herdr / Rex が明示された場合に使う。親は計画・調整・レビューを担い、子は専用 pane / window の独立 worktree で実装する。並行化が不要なら直接作業する。
+並行 Goose 作業が依頼・適切な場合、または Herdr / Rex が明示された場合に使う。親は計画・調整・レビューを担い、子は専用 pane / window の独立 worktree で Goose または Antigravity CLI（`agy`）session として実装する。並行化が不要なら直接作業する。
 
 ## 絶対禁止（最優先）
 
-- **内部 subagent 禁止**: 親・子とも Goose の `delegate` 等の内部 subagent（Claude Code の Agent / Task 含む）を起動・再開しない。調査も親が直接行うか許可された独立 worker に割り当てる。
+- **内部 subagent 禁止**: 親・子とも Goose の `delegate`、`agy` の `invoke_subagent` / `swarm` / `run_workflow`、Claude Code の Agent / Task 等の内部 subagent を起動・再開しない。調査も親が直接行うか許可された独立 worker に割り当てる。
 - **依存・共有ファイルの並列化禁止**: **worktree 分離は意味的依存や共有ファイル競合を解消しない。** 依存（例: schema→API）や共通ファイルがある作業は無条件に並列起動せず、所有者一本化または順序化する。独立性を確認できた task だけ並列化する。
 - **無断変更・承認代行禁止**: 設定・認証・承認・server・user 所有の tier 表（`~/.config/goose/worker-tiers`）を無断編集しない。auth / permission UI は代行せず停止してユーザーへ委ねる。`--trust-repository` は付けない。
 - **不明状態での再送・重複起動禁止**: `timeout` / `pending` / `unknown` / `working` で同じ probe や task を再送しない。旧 writer 停止と差分保存を確認するまで同一 worktree に新 writer を起動しない。
@@ -61,6 +61,14 @@ description: >-
 - **404 等の明示失敗**: attempt を記録し、**今回選んだ同 tier 候補順で次の許可済み候補**だけ進む。枯渇時は停止・相談（表外モデル・無許可の上位 tier・許可済み `strong` から `frontier` への切替は禁止）。
 - **`pending` / `unknown` / 認証 UI / 拡張初期化待ち**: 次候補へ進まず、再送もしない。
 - 拡張初期化阻害の fallback: 旧 writer 停止・差分保存後、resume/fork しない新規名前付き `goose run --interactive --no-profile` と必要最小の help 確認済み `--with-builtin` だけ検討。`goose session --help` にない flag は付けず、拡張 state 復元抑止を実測できない限り `--resume --no-profile` は使わない。
+
+### Antigravity CLI（`agy`）worker
+
+`worker-model` が `provider = agy` を返した場合（または user が `agy` を明示指定した場合）、Goose ではなく `agy` で起動する（`agy` 未導入 host では `worker-model` が `skip` する）。tier と明示許可ルールは Goose と同一。
+
+- **safe probe（`--dangerously-skip-permissions` なし）**: `agy --output-format json --print-timeout 30s --disable-slash-commands --model <model> --print='Reply with exactly: OK'`（`--print='...'` 形式で渡す）。
+- **起動**: 所有・clean を確認した専用 worktree 内で `agy --dangerously-skip-permissions --model <model>`（**`--model` は絶対に省略しない**。probe や未確認・他者・共有 worktree では `--dangerously-skip-permissions` を使わない）。
+- **監視・cleanup**: Goose hook や Rex `program_status`（OSC 7501）を前提にせず、画面 capture・process・`git status` / `git diff` で監視する。終了は `/exit` で shell 復帰と子 process 不在を確認し、**`goose session remove` は実行しない**（`conversation_id` が分かれば台帳記録）。詳細: [references/orchestration.md](references/orchestration.md#antigravity-cli-agy-worker)。
 
 ## Claude Code provider
 

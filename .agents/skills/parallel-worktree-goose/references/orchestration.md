@@ -84,6 +84,20 @@ Goose（1.61.0 で確認）は turn 外で Claude Code が自動で始めた返�
 - subagent 実行中は画面に動きが出ないことがあり、background 実行未停止の `done` / `idle` は停止証拠にならない。process と diff を確認する。
 - 返答ずれを疑ったら再送せず、指示と返答を照合し、差分保存・旧 process 停止後に新 session へ handoff する。
 
+## Antigravity CLI (`agy`) worker
+
+Goose の `gemini_oauth`（非推奨）が契約形態上使えない環境で Google AI Pro / Antigravity 枠を使うため、`provider = agy` の候補を Antigravity CLI で起動する。
+
+- **tier・許可・usage 連携**: `worker-model` は `agy` を `PATH`（または `AGY_BIN`）で検出し、未導入なら `skip` する。usage ranking では exporter の `google` へ対応付け、5 時間枠が複数ある場合はモデル名から Gemini 枠 / Claude・GPT 枠を選び分ける（`usedPercent == 0` の `resetsAt: null` のみ許容）。`strong` / `frontier` / 上位・パートナーモデルの明示許可（`--allow-explicit`）ルールは Goose と同じ。
+- **モデル確認と safe probe**（`agy 1.5.13` 実測。`agy models` で一覧取得。**`--dangerously-skip-permissions` は付けない**）:
+  ```bash
+  agy --output-format json --print-timeout 30s --disable-slash-commands --model <model> --print='Reply with exactly: OK'
+  ```
+  `--print` は直後の引数を prompt として消費するため、必ず `--print='...'` 形式で渡す。
+- **対話起動**: 所有・clean を確認した専用 worktree 内で **`agy --dangerously-skip-permissions --model <model>`** を起動する（**`--model` を絶対に省略しない**）。未確認・dirty・他者・共有 worktree や probe には `--dangerously-skip-permissions` を使わない。task file では担当外編集・`push` / PR / merge・secrets 参照・`invoke_subagent` / `swarm` / `run_workflow` を禁止する。
+- **監視**: Goose status hook や Rex `program_status`（OSC 7501）の報告を前提にしない（`herdr agent wait` も対応未確認なら使わない）。15〜30 秒周期で画面（`pane read` / `rex capture`）・foreground process・`git status` / `git diff` を確認する。
+- **cleanup**: `/exit`（または `Ctrl+D`）で終了し、shell 復帰と子 process 不在を確認してから worktree と window / pane を片付ける。会話は Antigravity 管理のため **`goose session remove` は実行しない**。台帳には `worker_runner: "agy"` と観測できた `agy_conversation_id` を記録する。
+
 ## Worktree / workspace / tab
 
 既定は **1 独立 task = 1 worktree = 1 workspace、tab は分割しない**。作成前に既存資源の所有・HEAD・dirty / untracked / ignored を確認し、stash / reset / checkout / clean で消さない。一意 branch と固定 base SHA を `git check-ref-format --branch` で検証して作成する（help 確認後）:
@@ -101,7 +115,7 @@ herdr worktree create \
 
 ## Goose 起動・指示送信・監視
 
-- 専用 root pane の cwd・owner・foreground・通常入力待ちを確認してから、`goose session --provider <provider> --model <model> --name <unique-name>` で起動する（tier 表自体なしなら `cheap`/`medium` 希望時に `--model gpt-6-luna`）。**`--provider` と `--model` の両方を必ず明示**（省略すると親の既定モデル継承や 404 の原因になる）。trust / permission UI は承認せず `--trust-repository` を付けない。
+- 専用 root pane の cwd・owner・foreground・通常入力待ちを確認してから、Goose worker は `goose session --provider <provider> --model <model> --name <unique-name>` で起動する（tier 表自体なしなら `cheap`/`medium` 希望時に `--model gpt-6-luna`）。`provider = agy` は [Antigravity CLI (`agy`) worker](#antigravity-cli-agy-worker) に従って起動する。**`--provider` と `--model` の両方を必ず明示**（省略すると親の既定モデル継承や 404 の原因になる）。trust / permission UI は承認せず `--trust-repository` を付けない。
 - 起動後に実 session ID を hook / 一覧 / 画面から取得し、名前・worktree 実パス・pane・開始時刻と照合して台帳へ永続記録する（handoff / fork の全 ID も保持）。不明なら停止・相談する。
 - `agent prompt` は現行 help / server 互換と利用可否を確認できた場合のみ使用。fallback の `pane run` は Goose 通常入力欄と確認した専用 pane へ、task file の安全な絶対 path を読む短文を 1 度だけ送る（`eval`・本文埋め込み・shell/承認 UI への送信禁止）。送信直後に `sent/pending` を記録し、不明なら再送しない。
 - 監視は `herdr agent wait <pane-or-agent> --timeout <ms>` または `herdr pane wait-output <pane-id> --match ... --timeout <ms>`（既定 15 秒・上限 30 秒）。timeout 後は pane / agent / process / cwd / session / diff を確認して台帳更新し、他管理作業を行ってから前面で期限付き wait を再開する。`blocked`・承認待ち・ユーザー中断・実行制限なら即停止し、最後の状態と次の確認手順を報告する。
@@ -120,4 +134,4 @@ cleanup は必須の追跡工程だが自動削除許可ではない。明確な
 2. 対象 path・全 ID・破壊的操作を具体的に提示し、許可範囲を台帳記録する。対象不明・ID 欠落時は削除せず相談する。
 3. 差分ごとに保存 / 退避と破棄を分けて判断を得る。未承認差分は保持して停止する。**`--force` は明示破棄承認があっても、信頼できる資料または安全な実測で正確な挙動・対象範囲を確認できた場合のみ使用可（`--help` に flag があるだけでは確認にならず、未確認なら使わず相談）。** `git clean` / `reset` 禁止。既存 user 資源・親 session は無断停止しない。
 4. 確認済み範囲だけを help 確認済みの worktree-aware Herdr 操作で削除し、**Git と Herdr 両方**で成功を確認する。失敗・不明なら session を消さず記録・相談する。
-5. 確認済み ID ごとに `goose session remove --session-id <ID>` を実行し、対話確認はユーザーへ委ね、一覧からの消失を確認する。名前・正規表現・cwd での一括削除や SQLite 直接編集は禁止。2 操作は非原子のため途中失敗時は残存 ID と状態を台帳記録する。
+5. Goose worker は確認済み ID ごとに `goose session remove --session-id <ID>` を実行し、対話確認はユーザーへ委ね、一覧からの消失を確認する（`agy` worker には実行しない。名前・正規表現・cwd での一括削除や SQLite 直接編集は禁止）。2 操作は非原子のため途中失敗時は残存 ID と状態を台帳記録する。

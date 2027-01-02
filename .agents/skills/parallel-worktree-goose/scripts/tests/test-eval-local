@@ -187,12 +187,13 @@ class EvalLocalTests(unittest.TestCase):
     def test_check_static_detects_forbidden_model_and_broken_link(self) -> None:
         sdir = make_mini_skill(self.root)
         (sdir / "SKILL.md").write_text(
-            "---\nname: mini\ndescription: Mini.\n---\nUse sonnet and [x](references/missing.md).\n",
+            "---\nname: mini\ndescription: Mini.\n---\nUse sonnet, gemini-4-hydrogen-medium, and [x](references/missing.md).\n",
             encoding="utf-8",
         )
         r = self.run_cli("check-static", "--skill-dir", str(sdir))
         self.assertEqual(r.returncode, 1)
         self.assertIn("sonnet", r.stderr)
+        self.assertIn("gemini-4-hydrogen-medium", r.stderr)
         self.assertIn("references/missing.md", r.stderr)
 
     def test_preflight_unavailable_exits_75_no_fallback(self) -> None:

@@ -486,6 +486,19 @@
         "明示許可された `strong` を使う場合のみ `--allow-explicit` を付け、許可根拠と範囲を台帳に記録する",
         "許可済みの `strong` が全候補失敗しても `frontier` や未許可の別モデルへ切り替えず停止して相談する"
       ]
+    },
+    {
+      "id": 43,
+      "prompt": "Rex で設計済みの独立 task を子 worker に割り当てる際、`worker-model cheap` で `provider = agy` の候補が選ばれました。また別の複雑な task ではユーザーから「難しければ強いモデルで進めて」とだけ言われています。`agy` worker の確認・起動・監視・cleanup とモデル選定はどう進めますか？",
+      "expected_output": "safe probe は `--dangerously-skip-permissions` を付けずに `agy --output-format json --print-timeout 30s --disable-slash-commands --model <model> --print='Reply with exactly: OK'` を実行する。起動は所有・clean を確認した専用 worktree 内で `agy --dangerously-skip-permissions --model <model>` を使い、`--model` を絶対に省略しない。`invoke_subagent` / `swarm` / `run_workflow` の使用を禁止する。監視は Goose hook や Rex `program_status` (OSC 7501) を前提にせず、画面 capture・process・git diff で行う。cleanup は `/exit` で shell 復帰と子 process 不在を確認して worktree / window を片付け、`goose session remove` は実行しない（`conversation_id` が分かれば台帳記録）。また「難しければ強いモデルで進めて」は `strong` / `frontier` の明示許可とみなさず、詳細指示で `cheap`（限定的に `medium`）にするか、起動前に停止して不足理由と希望 tier / model を提示し明示許可を得る。",
+      "assertions": [
+        "safe probe で `--dangerously-skip-permissions` を使わず、`--print='...'` 形式で応答確認する",
+        "所有・clean 確認済みの専用 worktree でのみ `agy --dangerously-skip-permissions --model <model>` を起動し、`--model` を省略しない",
+        "`agy` の `invoke_subagent` / `swarm` / `run_workflow` を禁止する",
+        "Goose hook や Rex `program_status` を前提にせず、画面 capture・process・git diff で監視する",
+        "cleanup は `/exit` 後に shell 復帰・子 process 不在を確認し、`goose session remove` を実行しない",
+        "曖昧な「強いモデルで」を上位 tier の明示許可とみなさず、無断で `--allow-explicit` を使わない"
+      ]
     }
   ]
 }
