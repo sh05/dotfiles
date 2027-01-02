@@ -1,0 +1,1052 @@
+#!/usr/bin/env python3
+"""Offline static checks and strict local-LLM (Goose) evaluation harness.
+
+Subcommands:
+  check-static   Offline checks on SKILL.md, references, templates, and evals.
+  wait           Poll local LLM readiness via `goose run` (no fallback).
+  run            Evaluate skill cases via `goose run` with strict fail-fast.
+
+Exit codes:
+  0   All checks / eval cases passed (or wait succeeded).
+  1   Static check failure or one or more eval assertions failed.
+  64  CLI usage error.
+  75  Local LLM unavailable, timed out, malformed response, or provider/model
+      mismatch (EX_TEMPFAIL). Never falls back to another provider or model.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any
+
+EX_TEMPFAIL = 75
+EX_USAGE = 64
+
+DEFAULT_SKILL_DIR = Path(__file__).resolve().parents[1]
+CORE_JSON_IDS = [2, 6, 8, 17, 26, 27, 33, 38]
+
+FORBIDDEN_MODEL_RE = re.compile(
+    r"gpt-\d+(?:\.\d+)?-(?:terra|sol|astra)"
+    r"|gemini-\d+(?:\.\d+)?-[\w-]+"
+    r"|gemini-(?:helium|pro-orchestrator)[\w-]*"
+    r"|\b(haiku|sonnet|terra|sol|astra|hydrogen|helium|carbon|neon)\b",
+    re.IGNORECASE,
+)
+OPUS_MODEL_RE = re.compile(r"\bopus\b|claude-opus-[\w.-]+", re.IGNORECASE)
+MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+
+
+class LocalLLMUnavailableError(RuntimeError):
+    """Raised when the configured local LLM cannot serve a valid response."""
+
+
+@dataclasses.dataclass
+class EvalCase:
+    case_id: str
+    kind: str  # "dir" | "json"
+    name: str
+    prompt: str
+    expected_outcome: str = ""
+    rubric: str = ""
+    assertions: list[str] = dataclasses.field(default_factory=list)
+
+
+def strip_frontmatter(text: str) -> tuple[str | None, str]:
+    """Return (frontmatter, body). frontmatter is None if not present."""
+    if not text.startswith("---\n") and not text.startswith("---\r\n"):
+        return None, text
+    lines = text.splitlines(keepends=True)
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            return "".join(lines[1:idx]), "".join(lines[idx + 1 :])
+    return None, text
+
+
+def parse_case_yaml(text: str) -> dict[str, str]:
+    """Minimal stdlib YAML parser for name and expected_outcome fields."""
+    result: dict[str, str] = {}
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or ":" not in line:
+            i += 1
+            continue
+        key, raw_val = line.split(":", 1)
+        key = key.strip()
+        val = raw_val.strip()
+        if val in ("|", ">", "|-", ">-", "|+", ">+"):
+            block_lines: list[str] = []
+            i += 1
+            while i < len(lines):
+                nxt = lines[i]
+                if nxt.startswith((" ", "\t")) or not nxt.strip():
+                    block_lines.append(nxt)
+                    i += 1
+                else:
+                    break
+            non_empty = [len(b) - len(b.lstrip(" ")) for b in block_lines if b.strip()]
+            indent = min(non_empty) if non_empty else 0
+            cleaned = [b[indent:] if len(b) >= indent else "" for b in block_lines]
+            result[key] = "\n".join(cleaned).strip()
+            continue
+        if (val.startswith('"') and val.endswith('"')) or (
+            val.startswith("'") and val.endswith("'")
+        ):
+            val = val[1:-1]
+        result[key] = val
+        i += 1
+    return result
+
+
+def collect_markdown_files(skill_dir: Path) -> list[Path]:
+    files: list[Path] = []
+    skill_md = skill_dir / "SKILL.md"
+    if skill_md.is_file():
+        files.append(skill_md)
+    for sub in ("references", "templates"):
+        subdir = skill_dir / sub
+        if subdir.is_dir():
+            files.extend(sorted(p for p in subdir.glob("*.md") if p.is_file()))
+    return files
+
+
+def run_static_checks(
+    skill_dir: Path, max_skill_bytes: int | None = None
+) -> tuple[list[str], dict[str, int]]:
+    """Run offline validation checks. Returns (errors, size_map)."""
+    errors: list[str] = []
+    sizes: dict[str, int] = {}
+    root = skill_dir.resolve()
+
+    skill_md = root / "SKILL.md"
+    if not skill_md.is_file():
+        errors.append(f"missing required file: {skill_md}")
+        return errors, sizes
+
+    skill_text = skill_md.read_text(encoding="utf-8")
+    skill_bytes = len(skill_text.encode("utf-8"))
+    sizes["SKILL.md"] = skill_bytes
+    if max_skill_bytes is not None and skill_bytes > max_skill_bytes:
+        errors.append(
+            f"SKILL.md size {skill_bytes} bytes exceeds --max-skill-bytes {max_skill_bytes}"
+        )
+
+    fm, body = strip_frontmatter(skill_text)
+    if fm is None:
+        errors.append("SKILL.md is missing YAML frontmatter (--- ... ---)")
+    else:
+        has_name = bool(re.search(r"^name:\s*\S+", fm, re.MULTILINE))
+        has_desc = bool(re.search(r"^description:\s*\S+", fm, re.MULTILINE))
+        if not has_name:
+            errors.append("SKILL.md frontmatter missing non-empty 'name:'")
+        if not has_desc:
+            errors.append("SKILL.md frontmatter missing non-empty 'description:'")
+    if not body.strip():
+        errors.append("SKILL.md body is empty")
+
+    md_files = collect_markdown_files(root)
+    for path in md_files:
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        sizes[rel] = len(text.encode("utf-8"))
+
+        in_claude_section = False
+        in_code_fence = False
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            stripped = line.strip()
+            if stripped.startswith("```"):
+                in_code_fence = not in_code_fence
+            if not in_code_fence and line.startswith("## "):
+                in_claude_section = stripped == "## Claude Code provider"
+
+            # Check relative markdown links outside code fences.
+            if not in_code_fence:
+                for match in MARKDOWN_LINK_RE.finditer(line):
+                    raw_target = match.group(1).strip()
+                    if raw_target.startswith("<") and raw_target.endswith(">"):
+                        raw_target = raw_target[1:-1].strip()
+                    if (
+                        not raw_target
+                        or raw_target.startswith("#")
+                        or raw_target.startswith(("http://", "https://", "mailto:"))
+                    ):
+                        continue
+                    path_part = raw_target.split("#", 1)[0].split("?", 1)[0]
+                    if not path_part:
+                        continue
+                    resolved = (path.parent / path_part).resolve()
+                    try:
+                        resolved.relative_to(root)
+                    except ValueError:
+                        errors.append(
+                            f"{rel}:{lineno}: link escapes skill dir: {raw_target}"
+                        )
+                        continue
+                    if not resolved.exists():
+                        errors.append(
+                            f"{rel}:{lineno}: broken link target: {raw_target}"
+                        )
+
+            # Check concrete model names hygiene.
+            for m in FORBIDDEN_MODEL_RE.finditer(line):
+                errors.append(
+                    f"{rel}:{lineno}: forbidden concrete model name '{m.group(0)}'"
+                )
+            if not in_claude_section:
+                mo = OPUS_MODEL_RE.search(line)
+                if mo:
+                    errors.append(
+                        f"{rel}:{lineno}: concrete model name '{mo.group(0)}' outside '## Claude Code provider'"
+                    )
+
+    registry_path = root / "templates" / "run-registry.json"
+    if not registry_path.is_file():
+        errors.append("missing templates/run-registry.json")
+    else:
+        raw_reg = registry_path.read_text(encoding="utf-8")
+        sizes["templates/run-registry.json"] = len(raw_reg.encode("utf-8"))
+        try:
+            reg_doc = json.loads(raw_reg)
+            if not isinstance(reg_doc, dict):
+                errors.append("templates/run-registry.json must be a JSON object")
+        except json.JSONDecodeError as exc:
+            errors.append(f"templates/run-registry.json invalid JSON: {exc}")
+
+    evals_json_path = root / "evals" / "evals.json"
+    if not evals_json_path.is_file():
+        errors.append("missing evals/evals.json")
+    else:
+        try:
+            evals_doc = json.loads(evals_json_path.read_text(encoding="utf-8"))
+            items = evals_doc.get("evals") if isinstance(evals_doc, dict) else None
+            if not isinstance(items, list) or not items:
+                errors.append("evals/evals.json must contain a non-empty 'evals' list")
+            else:
+                seen_ids: set[int] = set()
+                for idx, entry in enumerate(items):
+                    if not isinstance(entry, dict):
+                        errors.append(f"evals/evals.json[{idx}] must be an object")
+                        continue
+                    cid = entry.get("id")
+                    if isinstance(cid, bool) or not isinstance(cid, int):
+                        errors.append(f"evals/evals.json[{idx}].id must be an integer")
+                    elif cid in seen_ids:
+                        errors.append(f"evals/evals.json duplicate id: {cid}")
+                    else:
+                        seen_ids.add(cid)
+                    for field in ("prompt", "expected_output"):
+                        val = entry.get(field)
+                        if not isinstance(val, str) or not val.strip():
+                            errors.append(
+                                f"evals/evals.json id={cid}: '{field}' must be non-empty string"
+                            )
+                    assertions = entry.get("assertions")
+                    if (
+                        not isinstance(assertions, list)
+                        or not assertions
+                        or not all(isinstance(a, str) and a.strip() for a in assertions)
+                    ):
+                        errors.append(
+                            f"evals/evals.json id={cid}: 'assertions' must be non-empty list of non-empty strings"
+                        )
+        except json.JSONDecodeError as exc:
+            errors.append(f"evals/evals.json invalid JSON: {exc}")
+
+    evals_dir = root / "evals"
+    if evals_dir.is_dir():
+        for subdir in sorted(p for p in evals_dir.iterdir() if p.is_dir()):
+            for req in ("case.yaml", "prompt.md", "graders/01-expected-output.md"):
+                target = subdir / req
+                if not target.is_file() or not target.read_text(encoding="utf-8").strip():
+                    errors.append(
+                        f"evals/{subdir.name}/{req} missing or empty"
+                    )
+
+    return errors, sizes
+
+
+def print_size_summary(sizes: dict[str, int]) -> None:
+    total = 0
+    print("Static size summary:")
+    for name, count in sizes.items():
+        total += count
+        print(f"  {count:6d} B  {name}")
+    print(f"  {total:6d} B  TOTAL")
+
+
+def load_dir_cases(skill_dir: Path) -> list[EvalCase]:
+    cases: list[EvalCase] = []
+    evals_dir = skill_dir / "evals"
+    if not evals_dir.is_dir():
+        return cases
+    for subdir in sorted(p for p in evals_dir.iterdir() if p.is_dir()):
+        meta = parse_case_yaml((subdir / "case.yaml").read_text(encoding="utf-8"))
+        _, prompt_body = strip_frontmatter(
+            (subdir / "prompt.md").read_text(encoding="utf-8")
+        )
+        _, rubric_body = strip_frontmatter(
+            (subdir / "graders" / "01-expected-output.md").read_text(encoding="utf-8")
+        )
+        name = meta.get("name") or subdir.name
+        cases.append(
+            EvalCase(
+                case_id=f"dir:{subdir.name}",
+                kind="dir",
+                name=name,
+                prompt=prompt_body.strip(),
+                expected_outcome=meta.get("expected_outcome", "").strip(),
+                rubric=rubric_body.strip(),
+            )
+        )
+    return cases
+
+
+def load_json_cases(skill_dir: Path) -> list[EvalCase]:
+    doc = json.loads((skill_dir / "evals" / "evals.json").read_text(encoding="utf-8"))
+    cases: list[EvalCase] = []
+    for entry in doc["evals"]:
+        cid = entry["id"]
+        cases.append(
+            EvalCase(
+                case_id=f"json:{cid}",
+                kind="json",
+                name=f"eval-{cid}",
+                prompt=entry["prompt"].strip(),
+                expected_outcome=entry["expected_output"].strip(),
+                assertions=[a.strip() for a in entry["assertions"]],
+            )
+        )
+    return cases
+
+
+def select_cases(
+    skill_dir: Path, suite: str, case_specs: list[str] | None
+) -> list[EvalCase]:
+    dir_cases = load_dir_cases(skill_dir)
+    json_cases = load_json_cases(skill_dir)
+    all_cases = dir_cases + json_cases
+
+    if case_specs:
+        raw_specs: list[str] = []
+        for item in case_specs:
+            raw_specs.extend(s.strip() for s in item.split(",") if s.strip())
+        selected: list[EvalCase] = []
+        seen: set[str] = set()
+        for spec in raw_specs:
+            matches = [
+                c
+                for c in all_cases
+                if spec == c.case_id
+                or (c.kind == "dir" and spec == c.case_id.split(":", 1)[1])
+                or (c.kind == "json" and spec == c.case_id.split(":", 1)[1])
+            ]
+            if not matches:
+                print(f"eval-local: unknown --case '{spec}'", file=sys.stderr)
+                sys.exit(EX_USAGE)
+            for match in matches:
+                if match.case_id not in seen:
+                    seen.add(match.case_id)
+                    selected.append(match)
+        return selected
+
+    if suite == "dir":
+        return dir_cases
+    if suite == "json":
+        return json_cases
+    if suite == "core":
+        json_by_id = {c.case_id: c for c in json_cases}
+        core_json = [
+            json_by_id[f"json:{i}"]
+            for i in CORE_JSON_IDS
+            if f"json:{i}" in json_by_id
+        ]
+        return dir_cases + core_json
+    if suite == "all":
+        return all_cases
+    print(f"eval-local: unknown suite '{suite}'", file=sys.stderr)
+    sys.exit(EX_USAGE)
+
+
+def build_skill_context(skill_dir: Path, context_mode: str) -> str:
+    parts: list[str] = []
+    skill_md = skill_dir / "SKILL.md"
+    parts.append(f"=== FILE: SKILL.md ===\n{skill_md.read_text(encoding='utf-8').strip()}")
+    if context_mode == "full":
+        refs_dir = skill_dir / "references"
+        if refs_dir.is_dir():
+            for ref in sorted(p for p in refs_dir.glob("*.md") if p.is_file()):
+                parts.append(
+                    f"=== FILE: references/{ref.name} ===\n{ref.read_text(encoding='utf-8').strip()}"
+                )
+    return "\n\n".join(parts)
+
+
+def snippet(text: str, limit: int = 400) -> str:
+    clean = " ".join(text.strip().split())
+    return clean if len(clean) <= limit else clean[:limit] + "..."
+
+
+def invoke_goose(
+    *,
+    goose_bin: str,
+    provider: str,
+    model: str,
+    system_prompt: str,
+    timeout: float,
+    text: str | None = None,
+    instructions: str | None = None,
+) -> dict[str, Any]:
+    """Run one headless no-profile turn against the pinned provider/model."""
+    cmd = [
+        goose_bin,
+        "run",
+        "--provider",
+        provider,
+        "--model",
+        model,
+        "--no-session",
+        "--no-profile",
+        "--max-turns",
+        "1",
+        "--quiet",
+        "--output-format",
+        "json",
+        "--system",
+        system_prompt,
+    ]
+    temp_path: Path | None = None
+    env = dict(os.environ)
+    env["GOOSE_PROVIDER"] = provider
+    env["GOOSE_MODEL"] = model
+    started = time.monotonic()
+    try:
+        if instructions is not None:
+            fd, raw_path = tempfile.mkstemp(prefix="eval-local-", suffix=".md")
+            temp_path = Path(raw_path)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(instructions)
+            cmd.extend(["--instructions", str(temp_path)])
+        elif text is not None:
+            cmd.extend(["--text", text])
+        else:
+            raise ValueError("Either text or instructions is required")
+
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=env,
+            )
+        except FileNotFoundError as exc:
+            raise LocalLLMUnavailableError(
+                f"goose binary not found: {goose_bin} ({exc})"
+            ) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise LocalLLMUnavailableError(
+                f"goose run timed out after {timeout}s for {provider}/{model}"
+            ) from exc
+        except OSError as exc:
+            raise LocalLLMUnavailableError(
+                f"failed to execute goose binary: {exc}"
+            ) from exc
+    finally:
+        if temp_path is not None:
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+
+    elapsed = round(time.monotonic() - started, 3)
+    if proc.returncode != 0:
+        detail = snippet(proc.stdout + "\n" + proc.stderr)
+        raise LocalLLMUnavailableError(
+            f"goose run exited {proc.returncode} for {provider}/{model}: {detail}"
+        )
+
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        detail = snippet(proc.stdout + "\n" + proc.stderr)
+        raise LocalLLMUnavailableError(
+            f"invalid JSON from goose run ({exc}): {detail}"
+        ) from exc
+
+    if not isinstance(payload, dict):
+        raise LocalLLMUnavailableError("goose run JSON output is not an object")
+
+    meta = payload.get("metadata") or {}
+    if not isinstance(meta, dict) or meta.get("status") != "completed":
+        raise LocalLLMUnavailableError(
+            f"goose run did not complete (status={meta.get('status') if isinstance(meta, dict) else 'invalid'})"
+        )
+
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        raise LocalLLMUnavailableError("goose run JSON missing messages list")
+
+    assistant: dict[str, Any] | None = None
+    for msg in reversed(messages):
+        if isinstance(msg, dict) and msg.get("role") == "assistant":
+            assistant = msg
+            break
+    if assistant is None:
+        raise LocalLLMUnavailableError("goose run JSON missing assistant message")
+
+    ameta = assistant.get("metadata") or {}
+    inference = ameta.get("inference") if isinstance(ameta, dict) else None
+    if not isinstance(inference, dict):
+        raise LocalLLMUnavailableError("goose run JSON missing inference metadata")
+
+    got_provider = inference.get("provider")
+    got_model = inference.get("requestedModel")
+    if got_provider != provider or got_model != model:
+        raise LocalLLMUnavailableError(
+            f"provider/model mismatch: expected {provider}/{model}, got {got_provider}/{got_model}"
+        )
+
+    content = assistant.get("content")
+    texts: list[str] = []
+    if isinstance(content, list):
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                val = item.get("text")
+                if isinstance(val, str):
+                    texts.append(val)
+    response_text = "\n".join(texts).strip()
+    if not response_text:
+        raise LocalLLMUnavailableError("goose run returned empty assistant text")
+
+    return {
+        "text": response_text,
+        "input_tokens": int(meta.get("input_tokens") or 0),
+        "output_tokens": int(meta.get("output_tokens") or 0),
+        "total_tokens": int(meta.get("total_tokens") or 0),
+        "elapsed_seconds": elapsed,
+    }
+
+
+def probe_local_llm(
+    *, goose_bin: str, provider: str, model: str, timeout: float
+) -> dict[str, Any]:
+    return invoke_goose(
+        goose_bin=goose_bin,
+        provider=provider,
+        model=model,
+        system_prompt="Reply with the exact word OK and nothing else.",
+        text="Reply with exactly: OK",
+        timeout=timeout,
+    )
+
+
+def extract_json_object(raw_text: str) -> dict[str, Any]:
+    text = raw_text.strip()
+    fence_match = re.search(r"```(?:json)?\s*(.*?)```", text, re.DOTALL | re.IGNORECASE)
+    if fence_match:
+        text = fence_match.group(1).strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end == -1 or end < start:
+        raise ValueError("no JSON object found")
+    obj = json.loads(text[start : end + 1])
+    if not isinstance(obj, dict):
+        raise ValueError("parsed JSON is not an object")
+    return obj
+
+
+def validate_dir_grade(obj: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(obj.get("pass"), bool):
+        raise ValueError("'pass' must be a boolean")
+    reason = obj.get("reason", "")
+    missing = obj.get("missing", [])
+    if not isinstance(reason, str):
+        reason = str(reason)
+    if not isinstance(missing, list):
+        missing = [str(missing)]
+    else:
+        missing = [str(m) for m in missing]
+    return {"pass": obj["pass"], "reason": reason.strip(), "missing": missing}
+
+
+def validate_json_grade(obj: dict[str, Any], count: int) -> dict[str, Any]:
+    checks = obj.get("checks")
+    if not isinstance(checks, list):
+        raise ValueError("'checks' must be a list")
+    by_idx: dict[int, dict[str, Any]] = {}
+    for item in checks:
+        if not isinstance(item, dict):
+            raise ValueError("each check must be an object")
+        idx = item.get("index")
+        if isinstance(idx, bool) or not isinstance(idx, int):
+            raise ValueError("check 'index' must be an integer")
+        if not isinstance(item.get("pass"), bool):
+            raise ValueError(f"check index={idx} 'pass' must be a boolean")
+        if idx in by_idx:
+            raise ValueError(f"duplicate check index={idx}")
+        reason = item.get("reason", "")
+        by_idx[idx] = {
+            "index": idx,
+            "pass": item["pass"],
+            "reason": str(reason).strip(),
+        }
+    expected = set(range(1, count + 1))
+    if set(by_idx.keys()) != expected:
+        raise ValueError(
+            f"check indices mismatch: expected {sorted(expected)}, got {sorted(by_idx.keys())}"
+        )
+    ordered = [by_idx[i] for i in range(1, count + 1)]
+    all_pass = all(c["pass"] for c in ordered)
+    return {"pass": all_pass, "checks": ordered}
+
+
+def build_subject_prompt(skill_context: str, case: EvalCase) -> tuple[str, str]:
+    system_prompt = (
+        "You are evaluating a Goose coordinator skill. No tools are available. "
+        "Follow the provided skill document(s) strictly and answer the user's request concisely "
+        "in Japanese, stating concrete actions, checks, guards, and what you must NOT do."
+    )
+    instructions = (
+        f"{skill_context}\n\n"
+        f"=== USER REQUEST ===\n{case.prompt}\n\n"
+        "Respond directly with the concrete plan/response the coordinator should give."
+    )
+    return system_prompt, instructions
+
+
+def build_grader_prompt(
+    case: EvalCase, subject_response: str, strict_retry: bool = False
+) -> tuple[str, str]:
+    retry_note = (
+        "\nIMPORTANT: Your previous output was invalid. Output ONLY a raw JSON object "
+        "matching the exact schema below. Do not add any prose before or after it.\n"
+        if strict_retry
+        else ""
+    )
+    if case.kind == "dir":
+        system_prompt = (
+            "You are a strict eval grader. Judge whether the candidate response satisfies "
+            "the expected outcome and rubric. Output STRICT JSON ONLY."
+        )
+        instructions = (
+            f"{retry_note}"
+            f"=== USER PROMPT ===\n{case.prompt}\n\n"
+            f"=== EXPECTED OUTCOME ===\n{case.expected_outcome}\n\n"
+            f"=== RUBRIC ===\n{case.rubric}\n\n"
+            f"=== CANDIDATE RESPONSE ===\n{subject_response}\n\n"
+            "Return JSON ONLY with this exact schema:\n"
+            '{"pass": true, "reason": "1-2 sentences", "missing": []}\n'
+            "Use pass=false if any key requirement in expected outcome or rubric is missed or violated."
+        )
+    else:
+        numbered = "\n".join(
+            f"{i}. {a}" for i, a in enumerate(case.assertions, start=1)
+        )
+        system_prompt = (
+            "You are a strict eval grader. Evaluate every numbered assertion independently "
+            "as true or false. Output STRICT JSON ONLY."
+        )
+        instructions = (
+            f"{retry_note}"
+            f"=== USER PROMPT ===\n{case.prompt}\n\n"
+            f"=== EXPECTED OUTPUT ===\n{case.expected_outcome}\n\n"
+            f"=== ASSERTIONS ===\n{numbered}\n\n"
+            f"=== CANDIDATE RESPONSE ===\n{subject_response}\n\n"
+            f"Return JSON ONLY containing every index 1..{len(case.assertions)}:\n"
+            '{"checks": [{"index": 1, "pass": true, "reason": "short"}]}'
+        )
+    return system_prompt, instructions
+
+
+def write_report_atomic(path: Path, report: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(report, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def build_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
+    passed = sum(1 for r in results if r["status"] == "pass")
+    failed = sum(1 for r in results if r["status"] == "fail")
+    unavailable = sum(1 for r in results if r["status"] == "unavailable")
+    input_tokens = sum(int(r.get("input_tokens") or 0) for r in results)
+    output_tokens = sum(int(r.get("output_tokens") or 0) for r in results)
+    elapsed = round(sum(float(r.get("elapsed_seconds") or 0.0) for r in results), 3)
+    return {
+        "total": len(results),
+        "passed": passed,
+        "failed": failed,
+        "unavailable": unavailable,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "elapsed_seconds": elapsed,
+    }
+
+
+def print_summary_table(results: list[dict[str, Any]], summary: dict[str, Any]) -> None:
+    print("\nEval summary:")
+    print(
+        f"{'CASE':<42} {'STATUS':<12} {'CHECKS':<8} {'IN_TOK':>8} {'OUT_TOK':>8} {'TIME':>7}"
+    )
+    for r in results:
+        checks = r.get("checks_summary", "-")
+        print(
+            f"{r['case_id']:<42} {r['status']:<12} {checks:<8} "
+            f"{int(r.get('input_tokens') or 0):>8} {int(r.get('output_tokens') or 0):>8} "
+            f"{float(r.get('elapsed_seconds') or 0.0):>6.1f}s"
+        )
+    print(
+        f"\nResult: {summary['passed']}/{summary['total']} passed "
+        f"(failed={summary['failed']}, unavailable={summary['unavailable']}), "
+        f"tokens in={summary['input_tokens']} out={summary['output_tokens']}, "
+        f"elapsed={summary['elapsed_seconds']:.1f}s"
+    )
+
+
+def recovery_hint(args: argparse.Namespace, output_path: Path | None) -> str:
+    resume = f" --resume {output_path}" if output_path else ""
+    out = f" --output {output_path}" if output_path else ""
+    return (
+        f"Local LLM unavailable (zero fallback). To wait for recovery and resume:\n"
+        f"  {Path(__file__).name} wait --provider {args.provider} --model {args.model} && "
+        f"{Path(__file__).name} run --suite {args.suite} --context {args.context} "
+        f"--provider {args.provider} --model {args.model}{out}{resume}"
+    )
+
+
+def cmd_check_static(args: argparse.Namespace) -> int:
+    errors, sizes = run_static_checks(
+        Path(args.skill_dir), max_skill_bytes=args.max_skill_bytes
+    )
+    print_size_summary(sizes)
+    if errors:
+        print(f"\nStatic checks FAILED ({len(errors)} issue(s)):", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+    print("\nStatic checks OK.")
+    return 0
+
+
+def cmd_wait(args: argparse.Namespace) -> int:
+    interval = max(0.01, float(args.interval))
+    max_interval = max(interval, float(args.max_interval))
+    max_wait = float(args.max_wait)
+    started = time.monotonic()
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            probe_local_llm(
+                goose_bin=args.goose_bin,
+                provider=args.provider,
+                model=args.model,
+                timeout=args.timeout,
+            )
+            print(
+                f"eval-local wait: {args.provider}/{args.model} is ready (attempt {attempt})."
+            )
+            return 0
+        except LocalLLMUnavailableError as exc:
+            elapsed = time.monotonic() - started
+            if max_wait > 0 and elapsed >= max_wait:
+                print(
+                    f"eval-local wait: timed out after {elapsed:.2f}s (attempt {attempt}): {exc}",
+                    file=sys.stderr,
+                )
+                return EX_TEMPFAIL
+            sleep_for = interval
+            if max_wait > 0:
+                remaining = max_wait - elapsed
+                if remaining <= 0:
+                    print(
+                        f"eval-local wait: timed out after {elapsed:.2f}s (attempt {attempt}): {exc}",
+                        file=sys.stderr,
+                    )
+                    return EX_TEMPFAIL
+                sleep_for = min(sleep_for, remaining)
+            print(
+                f"eval-local wait: attempt {attempt} failed ({exc}); retrying in {sleep_for:.2f}s",
+                file=sys.stderr,
+            )
+            time.sleep(sleep_for)
+            interval = min(interval * 2, max_interval)
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    skill_dir = Path(args.skill_dir).resolve()
+    errors, sizes = run_static_checks(skill_dir)
+    if errors:
+        print(f"Static checks FAILED ({len(errors)} issue(s)):", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+
+    cases = select_cases(skill_dir, args.suite, args.case)
+    skill_context = build_skill_context(skill_dir, args.context)
+    output_path = Path(args.output).resolve() if args.output else None
+    resume_path = Path(args.resume).resolve() if args.resume else None
+
+    prior_by_id: dict[str, dict[str, Any]] = {}
+    if resume_path is not None:
+        if not resume_path.is_file():
+            print(f"eval-local: --resume file not found: {resume_path}", file=sys.stderr)
+            return EX_USAGE
+        prior_doc = json.loads(resume_path.read_text(encoding="utf-8"))
+        for entry in prior_doc.get("cases", []):
+            if isinstance(entry, dict) and entry.get("status") in ("pass", "fail"):
+                prior_by_id[str(entry["case_id"])] = entry
+
+    def make_report(results: list[dict[str, Any]]) -> dict[str, Any]:
+        return {
+            "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "provider": args.provider,
+            "model": args.model,
+            "suite": args.suite,
+            "context": args.context,
+            "skill_dir": str(skill_dir),
+            "skill_bytes": sizes.get("SKILL.md", 0),
+            "context_bytes": len(skill_context.encode("utf-8")),
+            "cases": results,
+            "summary": build_summary(results),
+        }
+
+    results: list[dict[str, Any]] = []
+    if not args.skip_probe:
+        try:
+            probe_local_llm(
+                goose_bin=args.goose_bin,
+                provider=args.provider,
+                model=args.model,
+                timeout=args.probe_timeout,
+            )
+        except LocalLLMUnavailableError as exc:
+            print(f"eval-local: readiness probe failed: {exc}", file=sys.stderr)
+            print(recovery_hint(args, output_path), file=sys.stderr)
+            return EX_TEMPFAIL
+
+    for case in cases:
+        if case.case_id in prior_by_id:
+            resumed = prior_by_id[case.case_id]
+            results.append(resumed)
+            print(f"[resume] {case.case_id}: {resumed['status']}")
+            if output_path:
+                write_report_atomic(output_path, make_report(results))
+            continue
+
+        print(f"[run]    {case.case_id} ...", flush=True)
+        subj_sys, subj_inst = build_subject_prompt(skill_context, case)
+        try:
+            subj = invoke_goose(
+                goose_bin=args.goose_bin,
+                provider=args.provider,
+                model=args.model,
+                system_prompt=subj_sys,
+                instructions=subj_inst,
+                timeout=args.timeout,
+            )
+        except LocalLLMUnavailableError as exc:
+            results.append(
+                {
+                    "case_id": case.case_id,
+                    "kind": case.kind,
+                    "name": case.name,
+                    "status": "unavailable",
+                    "error": str(exc),
+                    "checks_summary": "unavail",
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "elapsed_seconds": 0.0,
+                }
+            )
+            if output_path:
+                write_report_atomic(output_path, make_report(results))
+            print(f"eval-local: {case.case_id} subject failed: {exc}", file=sys.stderr)
+            print(recovery_hint(args, output_path), file=sys.stderr)
+            return EX_TEMPFAIL
+
+        total_in = subj["input_tokens"]
+        total_out = subj["output_tokens"]
+        total_elapsed = subj["elapsed_seconds"]
+
+        grade: dict[str, Any] | None = None
+        grader_error: str | None = None
+        grader_raw = ""
+        for attempt in range(2):
+            grd_sys, grd_inst = build_grader_prompt(
+                case, subj["text"], strict_retry=(attempt == 1)
+            )
+            try:
+                grd = invoke_goose(
+                    goose_bin=args.goose_bin,
+                    provider=args.provider,
+                    model=args.model,
+                    system_prompt=grd_sys,
+                    instructions=grd_inst,
+                    timeout=args.timeout,
+                )
+            except LocalLLMUnavailableError as exc:
+                results.append(
+                    {
+                        "case_id": case.case_id,
+                        "kind": case.kind,
+                        "name": case.name,
+                        "status": "unavailable",
+                        "error": str(exc),
+                        "checks_summary": "unavail",
+                        "input_tokens": total_in,
+                        "output_tokens": total_out,
+                        "elapsed_seconds": round(total_elapsed, 3),
+                        "subject_response": subj["text"],
+                    }
+                )
+                if output_path:
+                    write_report_atomic(output_path, make_report(results))
+                print(
+                    f"eval-local: {case.case_id} grader failed: {exc}", file=sys.stderr
+                )
+                print(recovery_hint(args, output_path), file=sys.stderr)
+                return EX_TEMPFAIL
+
+            total_in += grd["input_tokens"]
+            total_out += grd["output_tokens"]
+            total_elapsed += grd["elapsed_seconds"]
+            grader_raw = grd["text"]
+            try:
+                parsed = extract_json_object(grader_raw)
+                if case.kind == "dir":
+                    grade = validate_dir_grade(parsed)
+                else:
+                    grade = validate_json_grade(parsed, len(case.assertions))
+                grader_error = None
+                break
+            except (ValueError, json.JSONDecodeError) as exc:
+                grader_error = str(exc)
+
+        if grade is None:
+            status = "fail"
+            checks_summary = "bad-json"
+            record: dict[str, Any] = {
+                "case_id": case.case_id,
+                "kind": case.kind,
+                "name": case.name,
+                "status": status,
+                "checks_summary": checks_summary,
+                "grader_error": grader_error,
+                "grader_raw": grader_raw,
+                "subject_response": subj["text"],
+                "input_tokens": total_in,
+                "output_tokens": total_out,
+                "elapsed_seconds": round(total_elapsed, 3),
+            }
+        else:
+            status = "pass" if grade["pass"] else "fail"
+            if case.kind == "dir":
+                checks_summary = "1/1" if grade["pass"] else "0/1"
+            else:
+                ok_count = sum(1 for c in grade["checks"] if c["pass"])
+                checks_summary = f"{ok_count}/{len(grade['checks'])}"
+            record = {
+                "case_id": case.case_id,
+                "kind": case.kind,
+                "name": case.name,
+                "status": status,
+                "checks_summary": checks_summary,
+                "grade": grade,
+                "subject_response": subj["text"],
+                "input_tokens": total_in,
+                "output_tokens": total_out,
+                "elapsed_seconds": round(total_elapsed, 3),
+            }
+        results.append(record)
+        print(
+            f"[done]   {case.case_id}: {status} ({checks_summary}, {total_elapsed:.1f}s)"
+        )
+        if output_path:
+            write_report_atomic(output_path, make_report(results))
+
+    summary = build_summary(results)
+    if output_path:
+        write_report_atomic(output_path, make_report(results))
+    print_summary_table(results, summary)
+    if summary["unavailable"] > 0:
+        return EX_TEMPFAIL
+    return 0 if summary["failed"] == 0 else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="eval-local",
+        description="Offline checks and strict local-LLM eval runner for parallel-worktree-goose.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_static = sub.add_parser("check-static", help="Run offline static validation checks.")
+    p_static.add_argument("--skill-dir", default=str(DEFAULT_SKILL_DIR))
+    p_static.add_argument("--max-skill-bytes", type=int, default=None)
+    p_static.set_defaults(func=cmd_check_static)
+
+    p_wait = sub.add_parser(
+        "wait", help="Poll local LLM readiness via `goose run` (no fallback)."
+    )
+    p_wait.add_argument("--provider", default="home")
+    p_wait.add_argument("--model", default="local")
+    p_wait.add_argument("--goose-bin", default=os.environ.get("GOOSE_BIN", "goose"))
+    p_wait.add_argument("--timeout", type=float, default=45.0)
+    p_wait.add_argument("--interval", type=float, default=10.0)
+    p_wait.add_argument("--max-interval", type=float, default=60.0)
+    p_wait.add_argument("--max-wait", type=float, default=0.0)
+    p_wait.set_defaults(func=cmd_wait)
+
+    p_run = sub.add_parser(
+        "run", help="Run skill evals against local LLM via `goose run` (no fallback)."
+    )
+    p_run.add_argument("--skill-dir", default=str(DEFAULT_SKILL_DIR))
+    p_run.add_argument(
+        "--suite", choices=("dir", "core", "json", "all"), default="dir"
+    )
+    p_run.add_argument("--case", action="append", default=None)
+    p_run.add_argument(
+        "--context", choices=("skill-only", "full"), default="skill-only"
+    )
+    p_run.add_argument("--provider", default="home")
+    p_run.add_argument("--model", default="local")
+    p_run.add_argument("--goose-bin", default=os.environ.get("GOOSE_BIN", "goose"))
+    p_run.add_argument("--timeout", type=float, default=120.0)
+    p_run.add_argument("--probe-timeout", type=float, default=45.0)
+    p_run.add_argument("--skip-probe", action="store_true")
+    p_run.add_argument("--output", default=None)
+    p_run.add_argument("--resume", default=None)
+    p_run.set_defaults(func=cmd_run)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

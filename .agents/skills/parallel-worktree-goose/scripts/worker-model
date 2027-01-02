@@ -22,10 +22,15 @@
 # {"generatedAt":"ISO-8601", "providers":[{"id":"PROVIDER", "status":"ok",
 #   "fetchedAt":"ISO-8601", "windows":[{"windowSeconds":18000,
 #   "usedPercent":42, "resetsAt":"ISO-8601"}]}]}. Tier providers
-# chatgpt_codex and claude-acp map to exporter ids chatgpt and claude;
-# other provider ids must match exactly. Snapshot and each fetch must be at most
-# 10 minutes old, reset in the future, and have usable data for EVERY candidate
-# provider; otherwise utilization is ignored for all, not treated as zero.
+# chatgpt_codex, claude-acp, and agy map to exporter ids chatgpt, claude, and
+# google (matching "Gemini" vs "Claude"/"GPT" 5-hour windows when a provider
+# exposes multiple windowSeconds=18000 windows, and allowing resetsAt=null only
+# when usedPercent == 0); other provider ids must match exactly. Snapshot and
+# each fetch must be at most 10 minutes old, reset in the future (or null when
+# usedPercent == 0), and have usable data for EVERY candidate provider/model;
+# otherwise utilization is ignored for all, not treated as zero.
+# provider `agy` checks `${AGY_BIN:-agy}` via `command -v` and skips with
+# `agy command not found in PATH` when unavailable.
 # --history reads {"workers":[{"provider":"...", "model":"...",
 #   "startedAt":"ISO-8601", "state":"active"|"done"|"failed"}]}.
 # History must be complete and valid or is ignored. Recent means past hour;
@@ -44,11 +49,15 @@
 #   # tier     provider       model                    [policy]
 #   cheap      chatgpt_codex  codex-cache:gpt-*-luna
 #   cheap      claude-acp     haiku
+#   cheap      agy            gemini-4-hydrogen-medium
 #   medium     chatgpt_codex  codex-cache:gpt-*-terra
+#   medium     agy            gemini-helium-medium
 #   strong     chatgpt_codex  codex-cache:gpt-*-sol    explicit
 #   strong     claude-acp     sonnet                   explicit
+#   strong     agy            gemini-4-carbon-medium   explicit
 #   frontier   chatgpt_codex  codex-cache:gpt-*-astra  explicit
 #   frontier   claude-acp     opus                     explicit
+#   frontier   agy            gemini-4-neon-high       explicit
 #   local      home           local
 #
 # model forms:
@@ -174,32 +183,60 @@ if url and providers:
         age = (now - timestamp(doc["generatedAt"])).total_seconds()
         if not 0 <= age <= 600:
             raise ValueError()
-        aliases = {"chatgpt_codex": "chatgpt", "claude-acp": "claude"}
-        expected = {name: aliases.get(name, name) for name in providers}
-        observations = {}
+        aliases = {"chatgpt_codex": "chatgpt", "claude-acp": "claude", "agy": "google"}
+        needed_exporters = {aliases.get(r[1], r[1]) for r in valid}
+        provider_entries = {}
         for p in doc["providers"]:
             name = p["id"]
-            if name not in expected.values():
+            if name not in needed_exporters:
                 continue
-            if name in observations or p["status"] != "ok":
+            if name in provider_entries or p["status"] != "ok":
                 raise ValueError()
             fetched_age = (now - timestamp(p["fetchedAt"])).total_seconds()
             if not 0 <= fetched_age <= 600:
                 raise ValueError()
-            windows = [w for w in p["windows"] if w.get("windowSeconds") == 18000]
-            if len(windows) != 1:
-                raise ValueError()
-            w = windows[0]
-            v = w["usedPercent"]
-            if (isinstance(v, bool) or not isinstance(v, (int, float)) or
-                not math.isfinite(v) or not 0 <= v <= 100 or
-                timestamp(w["resetsAt"]) <= now):
-                raise ValueError()
             limited = p.get("limitReached", False)
             if not isinstance(limited, bool):
                 raise ValueError()
-            observations[name] = (v, limited or v == 100)
-        usage = {name: observations[exporter] for name, exporter in expected.items()}
+            provider_entries[name] = p
+
+        def select_window(provider_entry, model_name):
+            windows = [w for w in provider_entry["windows"] if w.get("windowSeconds") == 18000]
+            if len(windows) == 1:
+                return windows[0]
+            if len(windows) > 1:
+                ml = model_name.lower()
+                if ml.startswith("gemini"):
+                    matched = [w for w in windows if "gemini" in str(w.get("label", "")).lower()]
+                elif ml.startswith(("claude", "gpt")):
+                    matched = [
+                        w for w in windows
+                        if "claude" in str(w.get("label", "")).lower()
+                        or "gpt" in str(w.get("label", "")).lower()
+                    ]
+                else:
+                    matched = []
+                if len(matched) == 1:
+                    return matched[0]
+            raise ValueError()
+
+        usage = {}
+        for r in valid:
+            p_name, m_name = r[1], r[2]
+            p_entry = provider_entries[aliases.get(p_name, p_name)]
+            w = select_window(p_entry, m_name)
+            v = w["usedPercent"]
+            if (isinstance(v, bool) or not isinstance(v, (int, float)) or
+                not math.isfinite(v) or not 0 <= v <= 100):
+                raise ValueError()
+            resets_at = w["resetsAt"]
+            if resets_at is None:
+                if v != 0:
+                    raise ValueError()
+            elif timestamp(resets_at) <= now:
+                raise ValueError()
+            limited = p_entry.get("limitReached", False)
+            usage[(p_name, m_name)] = (v, limited or v == 100)
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError, OSError, OverflowError, http.client.HTTPException, UnicodeError):
         usage = None
 if history_path and providers:
@@ -255,7 +292,8 @@ if usage is None and history is None:
 
 def score(row):
     p = row[1]
-    score = usage[p][0] / 100 if usage is not None else 0
+    key = (row[1], row[2])
+    score = usage[key][0] / 100 if usage is not None else 0
     if history is not None:
         for counts in history:
             total = sum(counts.values())
@@ -264,14 +302,15 @@ def score(row):
     return score
 
 def rank(row):
-    exhausted = usage[row[1]][1] if usage is not None else False
+    exhausted = usage[(row[1], row[2])][1] if usage is not None else False
     return (exhausted, score(row))
 
 def explanation(row):
     p = row[1]
-    parts = ["usage=" + (str(usage[p][0]) + "%" if usage is not None else "unavailable")]
+    key = (row[1], row[2])
+    parts = ["usage=" + (str(usage[key][0]) + "%" if usage is not None else "unavailable")]
     if usage is not None:
-        parts.append("exhausted=" + str(usage[p][1]).lower())
+        parts.append("exhausted=" + str(usage[key][1]).lower())
     if history is None:
         parts.append("history=unavailable")
     else:
@@ -341,6 +380,7 @@ check_custom() { # provider model -> "status<TAB>note"
 }
 
 found=0 any=0 blocked=0 unblocked=0
+agy_bin="${AGY_BIN:-agy}"
 buffered_count=0
 buffered_p=()
 buffered_m=()
@@ -411,6 +451,11 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
         model="$slug"
       fi ;;
   esac
+  if [ "$status" != skip ] && [ "$provider" = agy ]; then
+    if ! command -v "$agy_bin" >/dev/null 2>&1; then
+      status=skip note="agy command not found in PATH"
+    fi
+  fi
   if [ "$status" != skip ] && [ -f "$goose_cfg/custom_providers/$provider.json" ]; then
     IFS=$'\t' read -r status note < <(check_custom "$provider" "$model")
   fi

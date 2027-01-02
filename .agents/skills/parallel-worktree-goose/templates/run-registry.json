@@ -142,8 +142,10 @@
       "attempts": [
         {
           "id": "issue-123-a1",
+          "worker_runner": "goose | agy",
           "session_name": "issue-123-a1",
           "session_id": null,
+          "agy_conversation_id": null,
           "created_by_this_run": false,
           "session_ownership_verified": false,
           "session_cleanup_state": "retained",
