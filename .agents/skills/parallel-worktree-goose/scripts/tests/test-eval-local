@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Offline unit tests for scripts/eval-local using a fake goose executable."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import tempfile
+import textwrap
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "eval-local"
+SKILL_DIR = Path(__file__).resolve().parents[2]
+
+
+def make_fake_goose(path: Path) -> Path:
+    code = textwrap.dedent(
+        """\
+        #!/usr/bin/env python3
+        import json, os, sys
+        from pathlib import Path
+
+        args = sys.argv[1:]
+        def opt(name):
+            i = args.index(name)
+            return args[i + 1]
+
+        provider = opt("--provider")
+        model = opt("--model")
+        system_prompt = opt("--system")
+        text = opt("--text") if "--text" in args else None
+        inst_path = opt("--instructions") if "--instructions" in args else None
+        inst_text = Path(inst_path).read_text(encoding="utf-8") if inst_path else ""
+
+        log_path = Path(os.environ["FAKE_GOOSE_LOG"])
+        state_path = Path(os.environ["FAKE_GOOSE_STATE"])
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+        calls = state.get("calls", 0) + 1
+        state["calls"] = calls
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "call": calls,
+                "provider": provider,
+                "model": model,
+                "is_probe": text is not None,
+                "is_grader": "=== CANDIDATE RESPONSE ===" in inst_text,
+                "instructions_len": len(inst_text),
+                "has_orchestration": "=== FILE: references/orchestration.md ===" in inst_text,
+                "inst_head": inst_text[:200],
+            }) + "\\n")
+
+        mode = state.get("mode", "ok")
+        if mode == "fail_all":
+            print("error: Connection refused", flush=True)
+            sys.exit(1)
+        if mode == "fail_first_n" and calls <= state.get("fail_n", 2):
+            print("error: 503 loading", flush=True)
+            sys.exit(1)
+        if mode == "fail_on_call" and calls == state.get("fail_call"):
+            print("error: backend reset", flush=True)
+            sys.exit(1)
+
+        out_provider = state.get("resp_provider", provider)
+        out_model = state.get("resp_model", model)
+        if text is not None:
+            reply = "OK"
+        elif "=== CANDIDATE RESPONSE ===" in inst_text:
+            if mode == "bad_json_once" and not state.get("retried"):
+                state["retried"] = True
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                reply = "not json at all"
+            elif mode == "fenced_pass":
+                reply = '```json\\n{"pass": true, "reason": "ok", "missing": []}\\n```'
+            elif mode == "grader_fail":
+                reply = json.dumps({"pass": False, "reason": "missed guard", "missing": ["no escalation"]})
+            elif "=== ASSERTIONS ===" in inst_text:
+                reply = json.dumps({"checks": [{"index": 1, "pass": True, "reason": "ok"}]})
+            else:
+                reply = json.dumps({"pass": True, "reason": "good", "missing": []})
+        else:
+            reply = "Coordinator response following skill."
+
+        print(json.dumps({
+            "messages": [
+                {"role": "assistant", "content": [{"type": "text", "text": reply}],
+                 "metadata": {"inference": {"provider": out_provider, "requestedModel": out_model}}}
+            ],
+            "metadata": {"status": "completed", "input_tokens": 100, "output_tokens": 20, "total_tokens": 120}
+        }))
+        """
+    )
+    path.write_text(code, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
+def make_mini_skill(root: Path) -> Path:
+    sdir = root / "skill"
+    (sdir / "references").mkdir(parents=True)
+    (sdir / "templates").mkdir(parents=True)
+    (sdir / "evals" / "alpha" / "graders").mkdir(parents=True)
+    (sdir / "evals" / "beta" / "graders").mkdir(parents=True)
+    (sdir / "SKILL.md").write_text(
+        "---\nname: mini\ndescription: Mini skill.\n---\n\nFollow [ref](references/orchestration.md).\n",
+        encoding="utf-8",
+    )
+    (sdir / "references" / "orchestration.md").write_text(
+        "# Orchestration\n\nDetails here.\n", encoding="utf-8"
+    )
+    (sdir / "templates" / "run-registry.json").write_text('{"schema_version": 1}\n', encoding="utf-8")
+    for name in ("alpha", "beta"):
+        (sdir / "evals" / name / "case.yaml").write_text(
+            f'schema_version: "1.1"\nname: {name}\nexpected_outcome: |\n  Expected {name}.\n',
+            encoding="utf-8",
+        )
+        (sdir / "evals" / name / "prompt.md").write_text(
+            f"---\ntags: [test]\n---\nDo {name}.\n", encoding="utf-8"
+        )
+        (sdir / "evals" / name / "graders" / "01-expected-output.md").write_text(
+            "---\ntype: llm\n---\nPass if clear.\n", encoding="utf-8"
+        )
+    (sdir / "evals" / "evals.json").write_text(
+        json.dumps(
+            {
+                "skill_name": "mini",
+                "evals": [
+                    {
+                        "id": 1,
+                        "prompt": "Prompt 1",
+                        "expected_output": "Output 1",
+                        "assertions": ["Assertion 1"],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return sdir
+
+
+class EvalLocalTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.fake_goose = make_fake_goose(self.root / "fake-goose")
+        self.log_path = self.root / "calls.jsonl"
+        self.state_path = self.root / "state.json"
+        self.env = dict(
+            os.environ,
+            FAKE_GOOSE_LOG=str(self.log_path),
+            FAKE_GOOSE_STATE=str(self.state_path),
+        )
+
+    def set_state(self, **kwargs) -> None:
+        self.state_path.write_text(json.dumps(kwargs), encoding="utf-8")
+
+    def read_calls(self) -> list[dict]:
+        if not self.log_path.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in self.log_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+    def run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(SCRIPT), *args],
+            capture_output=True,
+            text=True,
+            env=self.env,
+            timeout=10,
+        )
+
+    def test_check_static_passes_on_repo_skill(self) -> None:
+        r = self.run_cli("check-static", "--skill-dir", str(SKILL_DIR))
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("Static checks OK.", r.stdout)
+
+    def test_check_static_detects_forbidden_model_and_broken_link(self) -> None:
+        sdir = make_mini_skill(self.root)
+        (sdir / "SKILL.md").write_text(
+            "---\nname: mini\ndescription: Mini.\n---\nUse sonnet and [x](references/missing.md).\n",
+            encoding="utf-8",
+        )
+        r = self.run_cli("check-static", "--skill-dir", str(sdir))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("sonnet", r.stderr)
+        self.assertIn("references/missing.md", r.stderr)
+
+    def test_preflight_unavailable_exits_75_no_fallback(self) -> None:
+        sdir = make_mini_skill(self.root)
+        self.set_state(mode="fail_all")
+        r = self.run_cli(
+            "run", "--skill-dir", str(sdir), "--goose-bin", str(self.fake_goose)
+        )
+        self.assertEqual(r.returncode, 75, r.stderr)
+        self.assertIn("eval-local wait", r.stderr)
+        calls = self.read_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0]["is_probe"])
+
+    def test_provider_mismatch_exits_75_no_fallback(self) -> None:
+        sdir = make_mini_skill(self.root)
+        self.set_state(mode="ok", resp_provider="claude-acp", resp_model="opus")
+        r = self.run_cli(
+            "run", "--skill-dir", str(sdir), "--goose-bin", str(self.fake_goose)
+        )
+        self.assertEqual(r.returncode, 75, r.stderr)
+        self.assertIn("mismatch", r.stderr)
+
+    def test_mid_run_failure_saves_report_and_resume_skips_completed(self) -> None:
+        sdir = make_mini_skill(self.root)
+        report = self.root / "report.json"
+        # Call 1: probe, 2: alpha subject, 3: alpha grader, 4: beta subject (fail).
+        self.set_state(mode="fail_on_call", fail_call=4)
+        r = self.run_cli(
+            "run",
+            "--skill-dir",
+            str(sdir),
+            "--goose-bin",
+            str(self.fake_goose),
+            "--output",
+            str(report),
+        )
+        self.assertEqual(r.returncode, 75, r.stderr)
+        doc = json.loads(report.read_text(encoding="utf-8"))
+        statuses = {c["case_id"]: c["status"] for c in doc["cases"]}
+        self.assertEqual(statuses, {"dir:alpha": "pass", "dir:beta": "unavailable"})
+
+        # Reset log and recover fake goose; resume must skip dir:alpha.
+        self.log_path.unlink()
+        self.set_state(mode="ok")
+        r2 = self.run_cli(
+            "run",
+            "--skill-dir",
+            str(sdir),
+            "--goose-bin",
+            str(self.fake_goose),
+            "--output",
+            str(report),
+            "--resume",
+            str(report),
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        # Expect only 3 calls: probe + beta subject + beta grader.
+        calls = self.read_calls()
+        self.assertEqual(len(calls), 3)
+        doc2 = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(doc2["summary"]["passed"], 2)
+        self.assertEqual(doc2["summary"]["unavailable"], 0)
+
+    def test_wait_recovers_after_transient_failures_and_respects_max_wait(self) -> None:
+        self.set_state(mode="fail_first_n", fail_n=2)
+        r = self.run_cli(
+            "wait",
+            "--goose-bin",
+            str(self.fake_goose),
+            "--interval",
+            "0.05",
+            "--max-interval",
+            "0.1",
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.read_calls()), 3)
+
+        self.log_path.unlink()
+        self.set_state(mode="fail_all")
+        r2 = self.run_cli(
+            "wait",
+            "--goose-bin",
+            str(self.fake_goose),
+            "--interval",
+            "0.05",
+            "--max-wait",
+            "0.15",
+        )
+        self.assertEqual(r2.returncode, 75, r2.stderr)
+
+    def test_grader_fenced_json_retry_and_fail_exit_1(self) -> None:
+        sdir = make_mini_skill(self.root)
+        # Fenced JSON passes cleanly.
+        self.set_state(mode="fenced_pass")
+        r = self.run_cli(
+            "run",
+            "--skill-dir",
+            str(sdir),
+            "--case",
+            "alpha",
+            "--goose-bin",
+            str(self.fake_goose),
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        # Invalid JSON once retries grader once and succeeds.
+        self.log_path.unlink()
+        self.set_state(mode="bad_json_once")
+        r2 = self.run_cli(
+            "run",
+            "--skill-dir",
+            str(sdir),
+            "--case",
+            "alpha",
+            "--goose-bin",
+            str(self.fake_goose),
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        # Calls: probe + subject + grader(bad) + grader(retry ok).
+        self.assertEqual(len(self.read_calls()), 4)
+
+        # Grader pass=false exits 1 (NOT 75).
+        self.set_state(mode="grader_fail")
+        r3 = self.run_cli(
+            "run",
+            "--skill-dir",
+            str(sdir),
+            "--case",
+            "alpha",
+            "--goose-bin",
+            str(self.fake_goose),
+        )
+        self.assertEqual(r3.returncode, 1, r3.stderr)
+
+    def test_context_skill_only_vs_full(self) -> None:
+        sdir = make_mini_skill(self.root)
+        self.set_state(mode="ok")
+        r1 = self.run_cli(
+            "run",
+            "--skill-dir",
+            str(sdir),
+            "--case",
+            "alpha",
+            "--context",
+            "skill-only",
+            "--goose-bin",
+            str(self.fake_goose),
+        )
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        subj1 = [c for c in self.read_calls() if not c["is_probe"] and not c["is_grader"]][0]
+        self.assertFalse(subj1["has_orchestration"])
+
+        self.log_path.unlink()
+        self.set_state(mode="ok")
+        r2 = self.run_cli(
+            "run",
+            "--skill-dir",
+            str(sdir),
+            "--case",
+            "alpha",
+            "--context",
+            "full",
+            "--goose-bin",
+            str(self.fake_goose),
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        subj2 = [c for c in self.read_calls() if not c["is_probe"] and not c["is_grader"]][0]
+        self.assertTrue(subj2["has_orchestration"])
+        self.assertGreater(subj2["instructions_len"], subj1["instructions_len"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -51,6 +51,7 @@ check: ## Check flake without applying
 ci-test: ## Run offline CI tests (macOS or Linux)
 	python3 scripts/test-ci-nix.py
 	python3 .agents/skills/parallel-worktree-goose/scripts/tests/test-worker-model
+	python3 .agents/skills/parallel-worktree-goose/scripts/tests/test-eval-local
 
 ci-nix: ## Run CI's flake check and build every Darwin system (Apple Silicon macOS)
 	python3 scripts/ci-nix.py
