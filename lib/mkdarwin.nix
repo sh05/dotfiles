@@ -195,6 +195,44 @@ let
     };
   };
 
+  # kube-calc — Kubernetes CPU/memory requests calculator (github.com/sh05/kube-calc).
+  # Not in nixpkgs. The release archive holds two binaries: `kube-calc` and
+  # `kubectl-calc`, which kubectl picks up from PATH as `kubectl calc` (no krew).
+  # Installed per host (hosts/<name>/default.nix), not from nix/home.
+  #
+  # NOTE: pin the versioned tag, never `latest`.
+  #
+  # To update:
+  #   v=0.1.0
+  #   nix store prefetch-file --json \
+  #     "https://github.com/sh05/kube-calc/releases/download/v$v/kube-calc_${v}_darwin_arm64.tar.gz" \
+  #     | jq -r .hash
+  kube-calc-pkg = pkgs.stdenvNoCC.mkDerivation rec {
+    pname = "kube-calc";
+    version = "0.1.0";
+    src = pkgs.fetchurl {
+      url = "https://github.com/sh05/kube-calc/releases/download/v${version}/kube-calc_${version}_darwin_arm64.tar.gz";
+      hash = "sha256-ZAg4kO0JAK77ZDMFGKhGRcvVXkmXlGyyfed3r2sGge8=";
+    };
+    # The archive has no wrapping directory.
+    sourceRoot = ".";
+    dontConfigure = true;
+    dontBuild = true;
+    dontStrip = true;
+    installPhase = ''
+      runHook preInstall
+      install -Dm755 -t $out/bin kube-calc kubectl-calc
+      runHook postInstall
+    '';
+    meta = {
+      description = "Calculate Kubernetes workload CPU/memory requests and limits (prebuilt upstream release)";
+      homepage = "https://github.com/sh05/kube-calc";
+      license = pkgs.lib.licenses.asl20;
+      mainProgram = "kube-calc";
+      platforms = [ "aarch64-darwin" ];
+    };
+  };
+
   # claude-agent-acp — ACP adapter behind goose's `claude-acp` provider.
   # Installed only where dotfiles.goose.providerHelpers lists "claude-acp".
   #
@@ -276,6 +314,7 @@ nix-darwin.lib.darwinSystem {
               goose-pkg
               herdr-pkg
               clusterctl-pkg
+              kube-calc-pkg
               ;
             claude-agent-acp-pkg = mkClaudeAgentAcp pkgs;
 

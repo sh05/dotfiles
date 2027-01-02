@@ -6,6 +6,13 @@
   dotfiles.goose.providerHelpers = [ "claude-acp" "chatgpt_codex" ];
   dotfiles.goose.claudeCodeForeground = true;
 
+  # kube-calc / `kubectl calc`, pinned in lib/mkdarwin.nix.
+  home-manager.users.sh05 =
+    { kube-calc-pkg, ... }:
+    {
+      home.packages = [ kube-calc-pkg ];
+    };
+
   # Terminal: Rex instead of the shared default Ghostty + Herdr. Rex rollout is
   # limited to this host on purpose (see "Rollout policy" in CLAUDE.md).
   # Install Rex.app first and run `make switch` from inside Rex.
